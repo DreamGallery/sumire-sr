@@ -26,7 +26,6 @@ Features that are not implemented yet (for example PvP, rankings or guilds) answ
 There are two ways to get a patched game:
 
 - **Patch your own copy with LSPatch.** The store version of the game must be installed on the device; LSPatch patches that copy. Follow the [HoshimiLocalify-en README](https://github.com/Project-Hoshimi/HoshimiLocalify-en#readme).
-- **Download a pre-patched APK from [ipr-patcher-en](https://github.com/tokanada/ipr-patcher-en).** This is the quicker option: install the APK and skip LSPatch and the separate module download. Uninstall the store version first, because the pre-patched APK is signed with a different key and cannot install over it. It is maintained outside this organization; follow its README.
 
 Before you start: your official account lives on the official server. Note your account ID and transfer code before you uninstall or switch servers.
 

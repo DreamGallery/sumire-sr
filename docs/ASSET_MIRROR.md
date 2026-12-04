@@ -87,9 +87,6 @@ The info-pride ecosystem spans 3 repos; this doc captures what matters for priva
 
 | Repo | Role | What privateserver reuses |
 |---|---|---|
-| `github.com/vilebbit/IDOLY-Backend` (local `~/IDOLY-Backend`) | info-pride data backend (`idoly-backend.outv.im`: Express 5 + MongoDB). Octo asset manifest is stored as `Octo_assetBundleList` / `Octo_resourceList` collections (split from the `Octo` KV key by `manage/write`; served via `GET /manage/raw?key=Octo_assetBundleList`). | Manage/write split-store + ETag/cache wrapper patterns (we already have better equivalents — reference only. |
-| `github.com/vilebbit/idoly-assets-curator` (local `~/idoly-assets-curator`) | Asset retrieval/storage for `idoly-assets.outv.im` (Backblaze B2 S3): downloads bundles from the official CDN, deobfuscates, extracts AudioClip→`.opus` + Texture2D→PNG + spine `.atlas`/`.skl`→text/JSON, md5-delta sync via `assets/{sud,spi}/meta.json`. | Extraction recipes + incremental md5 skip pattern. |
-| `github.com/vilebbit/SolisClient` (submodule `solis/` of IDOLY-Backend) | **The official-server client** (Python gRPC): firebase auth → login scenarios → `Master.Get` → master blobs; **Octo manifest fetch+AES decrypt** → full asset manifest → download + deobfuscate + UnityPy extract (+ ESRGAN upscale). | **The treasure trove** — octo endpoint + decrypt keys + `crypt_by_string` deobfuscation + asset URL scheme (all verified below). |
 
 ## 2. Verified facts (live 2026-10-08)
 
@@ -140,7 +137,6 @@ The info-pride ecosystem spans 3 repos; this doc captures what matters for priva
 
 ##  ̈6. Open questions (deferred)
 - `resources` type (5,049) content: unknown, un-obfuscated — inspect one sample later (cheap).
-- `idoly-ac.outv.im` image API (`img_*` serving, ESRGAN etc)) is a separate outv.im service — out of scope; we self-serve extracted PNGs.
 
 - Exact `love_2505_*` / ADV scenario bundle names (enumerate via a **dry-run prefix scan** of the manifest metadata — no big download needed).
 - Whether voice extraction should transcode to `.opus` (client-native, per info-pride) vs serve raw AudioClip.

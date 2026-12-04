@@ -126,6 +126,12 @@ Pieces, all gitignored under `tools/emulator/`:
 | Mod | `HoshimiLocalify-sr` `feat/private-server`, `./gradlew assembleFullDebug` (debug, so `run-as` can write its config) |
 | Asset caches | `pixel-6.0.3/idoly_octo.tar` (`files/octo`) and `idoly_ext.tar` (`/sdcard/Android/data/<pkg>/files`), tarred from the Pixel |
 
+Before any step, export the mod's Android package id (the script has no default):
+
+```bash
+export MOD=<package id of your HoshimiLocalify build>
+```
+
 Steps:
 1. `bash tools/emu_client.sh install` installs the manager, patched game and mod.
    It then seeds the asset caches, writes the mod config

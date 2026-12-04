@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# emu_client.sh — put the LSPatch local-mode HoshimiLocalify-sr (tokanada fork) client on the
+# emu_client.sh — put the LSPatch local-mode HoshimiLocalify-sr client on the
 # emulator (the rootless, Moto G-style path; no frida). See docs/EMULATOR_RUNBOOK.md.
 #
 # Usage:
@@ -22,7 +22,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SERIAL="${EMU_SERIAL:-emulator-5580}"
 ADB="${ANDROID_SDK_ROOT:?set ANDROID_SDK_ROOT}/platform-tools/adb"
 PKG=game.qualiarts.idolypride
-MOD="${MOD:-io.github.tokanada.hoshimi.localify}"
+MOD="${MOD:?set MOD to the localify mod package id, see docs/EMULATOR_RUNBOOK.md}"
 LSPATCH_DIR="${LSPATCH_DIR:-$REPO/tools/emulator/lspatch-492}"
 MOD_APK="${MOD_APK:-$REPO/../HoshimiLocalify-sr/app/build/outputs/apk/full/debug/app-full-debug.apk}"
 CACHE_DIR="${CACHE_DIR:-$REPO/tools/emulator/pixel-6.0.3}"

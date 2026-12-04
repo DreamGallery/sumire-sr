@@ -26,7 +26,7 @@ leaves the tree clean.
 The run report lands in `phaseA2/import/ipr_sync_<commit>.json`.
 
 Usage:
-  python3 phaseA2/script/sync_ipr.py --ipr-dir /Users/david/ipr-master-diff
+  python3 phaseA2/script/sync_ipr.py --ipr-dir /path/to/ipr-master-diff
   python3 phaseA2/script/sync_ipr.py --ipr-dir <dir> --tables Card,Costume --dry-run
 
 Requires: sqlcipher3 (Python), node (proto encode/decode helper).

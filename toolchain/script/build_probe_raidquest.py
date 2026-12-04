@@ -7,8 +7,8 @@ harvested manifest. Advertising one lets us watch what the client does with a
 `MasterTagPack` it cannot decode (see `SUMIRE_MASTER_PROBE_RAIDQUEST` in
 `fastify-api/src/services/master.ts`).
 
-Rows come from the shard's master dump (`git -C /Users/david/ipr-master-diff show
-HEAD:RaidQuest.json`, camelCase JSON). They are encoded as protobuf with the
+Rows come from the shard's master dump (`git -C $IPR_MASTER_DIFF_DIR show
+HEAD:RaidQuest.json`, camelCase JSON). Set `IPR_MASTER_DIFF_DIR` to that checkout. They are encoded as protobuf with the
 `MarathonRaidQuest` / `MarathonRaidQuestDifficulty` message shapes from
 `papi.proto` as the stand-in schema — `build_probe_raidquest.ts` maps the JSON
 keys by name and encodes through the server's registry, reporting any key that
@@ -45,7 +45,7 @@ PROBE_DIR = f'{BASE}/blobs_probe'
 BLOB = f'{PROBE_DIR}/RaidQuest'
 ENTRY = f'{PROBE_DIR}/RaidQuest.json'
 HELPER = f'{SCRIPT_DIR}/build_probe_raidquest.ts'
-SOURCE_REPO = '/Users/david/ipr-master-diff'
+SOURCE_REPO = os.environ.get('IPR_MASTER_DIFF_DIR') or ''
 SOURCE_FILE = 'RaidQuest.json'
 TABLE = 'RaidQuest'
 # Harvested packs carry 60 hex chars (30 raw bytes) as the SQLCipher key.
@@ -55,6 +55,8 @@ EXPECTED_ROWS = 6
 
 def read_rows():
     """Read the shard's RaidQuest rows (camelCase JSON) out of the dump repo."""
+    if not SOURCE_REPO:
+        raise SystemExit('set IPR_MASTER_DIFF_DIR to the ipr-master-diff checkout')
     raw = subprocess.run(
         ['git', '-C', SOURCE_REPO, 'show', f'HEAD:{SOURCE_FILE}'],
         check=True, capture_output=True,

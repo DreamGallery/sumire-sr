@@ -15,7 +15,7 @@ None of these are needed to **implement** the server. `sumire-sr` reimplements t
 
 | Repo | What it is | Notes |
 |---|---|---|
-| `CyleAR/Hoshimi-localify` (C++, ★2) | **Xposed/LSPatch plugin** for IPR; fork lineage from `chinosk6/gakuen-imas-localify`; credits `vilebbit/HoshimiToolkit` + `SolisClient` | The plugin that patches the running client in place (no server involvement) |
+| `CyleAR/Hoshimi-localify` (C++, ★2) | **Xposed/LSPatch plugin** for IPR; fork lineage from `chinosk6/gakuen-imas-localify`; credits HoshimiToolkit + SolisClient | The plugin that patches the running client in place (no server involvement) |
 | `DreamGallery/Idoly-localify-translations` (Python) | CN translation patches + update workflows for the above plugin | Translation content only |
 | `DreamGallery/Idoly-Patcher` (Python, ★2) | **No-root APK packer**: wraps game APK + localify plugin via LSPatch, GitHub Actions workflow; **verified against 6.0.2**; ARM64/x86-AT note | The distributable modded-APK builder |
 | `DreamGallery/Hoshimi_Teleprompter` (Python) | Configurable translation workflows (subtitle/prompter) | Content-creation tooling |
