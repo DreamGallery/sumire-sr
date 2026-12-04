@@ -38,6 +38,7 @@ import {
   listRaceQuestDifficultiesFor,
   listRaceQuests,
 } from '../services/race/master.ts';
+import { songCatalog } from '../services/race/questMusic.ts';
 import { raceEventAssetId } from '../services/race/types.ts';
 import {
   parseInlineRewardRef,
@@ -1052,6 +1053,14 @@ export const adminLookupRoutes: FastifyPluginAsync<AdminLookupOptions> = async (
       }
     }
     return preview;
+  });
+
+  // VENUS quest song picker: the songs that have at least one chart pattern,
+  // sorted by music id. The chart list of a song is its distinct
+  // `MusicChartPattern.Id`s. Built from the structured master JSON, so the list
+  // is the pristine master set the next master build would ship.
+  app.get('/sumire/admin/lookup/race-songs', { preHandler: viewer }, async () => {
+    return songCatalog()?.songs ?? [];
   });
 
   app.get('/sumire/admin/lookup/marathons', { preHandler: viewer }, async () => {

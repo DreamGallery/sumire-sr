@@ -13,11 +13,17 @@ import {
   loadRaceDecks,
   loadRaceState,
   markRaceInitialLogin,
+  normalizeRaceState,
   saveRaceDeck,
   saveRaceState,
 } from './state.ts';
+import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 
-const RACE_ID = 'race-26-0226';
+// Not a published race: the dev server's payout timer settles every published
+// race each minute and would write payout markers and gifts for this player
+// (its state looks eligible), racing the cleanup below. The persistence code
+// under test only uses the id as a key.
+const RACE_ID = 'race-state-db-test';
 const accountId = `test-race-${randomUUID()}`;
 const playerId = `test-race-player-${randomUUID()}`;
 
@@ -35,10 +41,14 @@ async function dbAvailable(): Promise<boolean> {
 }
 
 after(async () => {
-  if (await dbAvailable()) {
-    await deleteTestPlayers([playerId], [accountId]);
+  try {
+    if (await dbAvailable()) {
+      await deleteTestPlayers([playerId], [accountId]);
+    }
+  } finally {
+    // Always close the pool: an open postgres.js client keeps `node --test` alive.
+    await client.end({ timeout: 5 });
   }
-  await client.end({ timeout: 5 });
 });
 
 async function createPlayer(t: { skip: (message: string) => void }): Promise<boolean> {
@@ -76,12 +86,20 @@ test('race state persists and the initial-login flag flips once', async (t) => {
   empty.areaQuestTierReachedAt.pt = { '3': 1_700_000_000_000 };
   empty.areaQuestHighScore['race-qt-26-0226-pt'] = { '2': 70000 };
   empty.lastActivityReceiveMs = 1_700_000_000_000;
+  empty.difficultyNumber = 4;
+  empty.rankGradeId = 'race_rank_grade-gold';
   empty.readStoryEpisodes = [1, 2];
   await saveRaceState(playerId, RACE_ID, empty);
 
   const loaded = await loadRaceState(playerId, RACE_ID);
   assert.deepEqual(loaded, empty);
   assert.equal(markRaceInitialLogin(loaded), false);
+});
+
+test('a state stored before the VENUS grade freeze loads with no rank grade', () => {
+  const old = normalizeRaceState({ initialized: true, difficultyNumber: 6 } as unknown as Decoded);
+  assert.equal(old.rankGradeId, null);
+  assert.equal(old.difficultyNumber, 6);
 });
 
 test('saveRaceDeck then loadRaceDecks round-trips the stored deck', async (t) => {

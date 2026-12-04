@@ -6,6 +6,7 @@ import type { Executor } from '../../db/tx.ts';
 import { openRaces } from './catalog.ts';
 import type { RaceConfig } from './types.ts';
 import type { RaceWindow } from './catalog.ts';
+import { applyRaceResultInfosToHome, takeRaceResultInfos } from './resultInfo.ts';
 import { loadRaceState, markRaceInitialLogin, saveRaceState } from './state.ts';
 import { grantInitialRacePoints, mergeUpdated } from './updated.ts';
 
@@ -72,6 +73,10 @@ function homeUpdated(decoded: Decoded): Decoded {
  * before the race screen is opened. `Race:Top` is kept as the fallback for a
  * player who reached the race without a fresh `Home:Enter`; it sees
  * `initialized` set and grants nothing, so the points are granted once.
+ *
+ * For a real player it also appends the stored result screens of settled payout
+ * periods (`RaceRewardResultInfos` / `RaceDailyRewardResultInfos`), marking each
+ * marker shown.
  */
 export async function applyActiveRaceToHomeEnter(
   decoded: Decoded,
@@ -81,6 +86,22 @@ export async function applyActiveRaceToHomeEnter(
 ): Promise<void> {
   const races = openRaces(now);
   applyRaceInfosToHome(decoded, races);
+  // Stored result screens ride on every player-bound Home:Enter, even when no
+  // race is open any more (the marker of a closed race still yields its
+  // result). A failure must never fail Home:Enter, so it is only logged.
+  if (playerId !== null) {
+    try {
+      const infos = await takeRaceResultInfos(exec, playerId);
+      if (infos.total.length > 0 || infos.daily.length > 0) {
+        console.log(
+          `[race-result] Home:Enter ${playerId}: ${infos.total.length} final, ${infos.daily.length} daily`,
+        );
+      }
+      applyRaceResultInfosToHome(decoded, infos);
+    } catch (error: unknown) {
+      console.error('[race-result] could not read result infos:', error);
+    }
+  }
   if (playerId === null || races.length === 0) return;
   const granted = { __msg: UPDATED_DATA_MSG } as Decoded;
   for (const { config } of races) {

@@ -137,7 +137,7 @@ test('the schema marks master-derived fields read-only and tuning fields editabl
   }
 });
 
-testWithMaster('validate requires rank grades to start at 0 and strictly ascend', () => {
+testWithMaster('validate requires rank grades to start at 0 and never decrease', () => {
   const draft = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
   draft.rankGrades[0].hierarchyPointFrom = 5;
   let errors = racePlugin.validate(draft).filter((issue) => issue.severity === 'error');
@@ -148,7 +148,13 @@ testWithMaster('validate requires rank grades to start at 0 and strictly ascend'
   notAscending.rankGrades[2].hierarchyPointFrom = 50;
   errors = racePlugin.validate(notAscending).filter((issue) => issue.severity === 'error');
   assert.deepEqual(errors.map((issue) => issue.path), ['rankGrades.2.hierarchyPointFrom']);
-  assert.match(errors[0].message, /greater than the previous grade \(50\)/);
+  assert.match(errors[0].message, /must not be lower than the previous grade \(1000\)/);
+
+  // diamond1 and diamond2 share a VENUS floor, so equal neighbours are valid.
+  const equalDiamonds = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
+  equalDiamonds.rankGrades[6].hierarchyPointFrom = equalDiamonds.rankGrades[5].hierarchyPointFrom;
+  errors = racePlugin.validate(equalDiamonds).filter((issue) => issue.severity === 'error');
+  assert.deepEqual(errors, []);
 
   const fractional = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
   fractional.rankGrades[1].hierarchyPointFrom = 50.5;
@@ -205,6 +211,29 @@ testWithMaster('rivals must be a whole number between 1 and 10', () => {
     racePlugin.validate(draft).filter((issue) => issue.severity === 'error'),
     [],
   );
+});
+
+test('diamondSplitMinGroupSize must be a positive whole number', () => {
+  const base = defaultRaceDraft(RACE_ID);
+  const errorsFor = (value: number) =>
+    racePlugin
+      .validate({ ...base, diamondSplitMinGroupSize: value })
+      .filter((issue) => issue.severity === 'error' && issue.path === 'diamondSplitMinGroupSize');
+
+  assert.deepEqual(errorsFor(300), []);
+  assert.deepEqual(errorsFor(1), []);
+
+  const zero = errorsFor(0);
+  assert.equal(zero.length, 1);
+  assert.match(zero[0].message, /positive integer/);
+
+  const negative = errorsFor(-5);
+  assert.equal(negative.length, 1);
+  assert.match(negative[0].message, /positive integer/);
+
+  const fractional = errorsFor(2.5);
+  assert.equal(fractional.length, 1);
+  assert.match(fractional[0].message, /whole number/);
 });
 
 testWithMaster('bots: an absent block parses to disabled bots with the defaults', () => {
@@ -299,7 +328,8 @@ testWithMaster('stateImpact blocks changes that can strand players or regrade th
   draft.areaQuestIds = { ...published.areaQuestIds, pt: 'race-qt-99-9999-pt' };
   draft.livePanelDifficultyNumber = published.livePanelDifficultyNumber + 1;
   draft.raceLiveBonusGroupId = 'race_live_bonus_group-999';
-  draft.rankGrades[1].hierarchyPointFrom += 1;
+  // Ids and order define the frozen grade number, so a reorder is a block.
+  draft.rankGrades = [...published.rankGrades].reverse();
 
   const impacts = racePlugin.stateImpact(published, draft);
   const blocked = impacts.filter((impact) => impact.severity === 'block');
@@ -338,15 +368,17 @@ testWithMaster('stateImpact warns only for pure tuning changes', () => {
   assert.match(impacts[0].message, /board panel rewards/);
 });
 
-testWithMaster('stateImpact warns when grade labels change without thresholds moving', () => {
+testWithMaster('stateImpact warns when grade labels or display thresholds change without moving ids', () => {
   const published = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
   const draft = structuredClone(published);
   draft.rankGrades[0].name = 'Bronze (renamed)';
+  draft.rankGrades[1].hierarchyPointFrom += 1;
   const impacts = racePlugin.stateImpact(published, draft);
   assert.deepEqual(
     impacts.map((impact) => [impact.code, impact.severity]),
     [['rank-grade-labels-changed', 'warn']],
   );
+  assert.match(impacts[0].message, /names, colours or display thresholds/);
 });
 
 testWithMaster('stateImpact only warns when the grade difficulty mapping changes', () => {
@@ -425,9 +457,83 @@ testWithMaster('a derived draft ships the default versus NPC roster', () => {
   assert.deepEqual(draft.npcRosterByQuest, {});
   // Board panel rewards are authored, never imported: master stays the source.
   assert.deepEqual(draft.panelRewards, {});
+  // The same goes for VENUS quest songs.
+  assert.deepEqual(draft.questMusic, {});
   // A draft without the field falls back to the same default.
   assert.equal(racePlugin.parseDraft({ raceId: RACE_ID }).npcRosterId, RACE_DEFAULT_NPC_ROSTER_ID);
   assert.deepEqual(racePlugin.parseDraft({ raceId: RACE_ID }).panelRewards, {});
+  assert.deepEqual(racePlugin.parseDraft({ raceId: RACE_ID }).questMusic, {});
+});
+
+testWithMaster('a quest song pointing at a VENUS quest, a Music row and its chart validates', () => {
+  const draft = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
+  draft.questMusic = {
+    'race-qt-26-0226-panel-001-001': { musicId: 'music-sun-005', chartId: 'chart-sun-005-001' },
+  };
+  const issues = racePlugin.validate(draft);
+  assert.deepEqual(issues.filter((issue) => issue.severity === 'error'), []);
+
+  const impacts = racePlugin.stateImpact(draft, { ...draft });
+  assert.deepEqual(impacts, []);
+  const changed = racePlugin.stateImpact({ ...draft, questMusic: {} }, draft);
+  assert.deepEqual(
+    changed.map((impact) => [impact.code, impact.severity]),
+    [['race-tuning-changed', 'warn']],
+  );
+  assert.match(changed[0].message, /VENUS quest songs/);
+});
+
+testWithMaster('a quest song must name a VENUS panel quest of the race', () => {
+  const draft = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
+  const questId = 'race-qt-22-0228-medal';
+  draft.questMusic = { [questId]: { musicId: 'music-sun-005', chartId: 'chart-sun-005-001' } };
+  const errors = racePlugin.validate(draft).filter((issue) => issue.severity === 'error');
+  assert.deepEqual(errors.map((issue) => issue.path), [`questMusic.${questId}`]);
+  assert.match(errors[0].message, /is not a VENUS \(type 3\) panel quest of race race-26-0226/);
+});
+
+testWithMaster('a quest song must name a master Music row', () => {
+  const draft = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
+  const questId = 'race-qt-26-0226-panel-001-001';
+  draft.questMusic = { [questId]: { musicId: 'music-nope', chartId: 'chart-sun-005-001' } };
+  const errors = racePlugin.validate(draft).filter((issue) => issue.severity === 'error');
+  assert.deepEqual(errors.map((issue) => issue.path), [`questMusic.${questId}.musicId`]);
+  assert.match(errors[0].message, /"music-nope" is not a master Music row/);
+});
+
+testWithMaster('a quest song chart must be a master MusicChartPattern id', () => {
+  const draft = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
+  const questId = 'race-qt-26-0226-panel-001-001';
+  draft.questMusic = { [questId]: { musicId: 'music-sun-005', chartId: 'chart-nope-001' } };
+  const errors = racePlugin.validate(draft).filter((issue) => issue.severity === 'error');
+  assert.deepEqual(errors.map((issue) => issue.path), [`questMusic.${questId}.chartId`]);
+  assert.match(errors[0].message, /"chart-nope-001" is not a master MusicChartPattern id/);
+});
+
+testWithMaster('a quest song chart must belong to the chosen Music row', () => {
+  const draft = deriveRaceDraft(RACE_ID, lookupsFor(RACE_ID));
+  const questId = 'race-qt-26-0226-panel-001-001';
+  draft.questMusic = { [questId]: { musicId: 'music-sun-005', chartId: 'chart-moon-008-001' } };
+  const errors = racePlugin.validate(draft).filter((issue) => issue.severity === 'error');
+  assert.deepEqual(errors.map((issue) => issue.path), [`questMusic.${questId}.chartId`]);
+  assert.match(errors[0].message, /is not a chart of "music-sun-005"/);
+});
+
+test('quest music parsing keeps only complete entries', () => {
+  const parsed = racePlugin.parseDraft({
+    raceId: RACE_ID,
+    questMusic: {
+      'race-qt-26-0226-panel-001-001': { musicId: 'music-sun-005', chartId: 'chart-sun-005-001' },
+      missingChart: { musicId: 'music-sun-005' },
+      missingMusic: { chartId: 'chart-sun-005-001' },
+      '': { musicId: 'music-sun-005', chartId: 'chart-sun-005-001' },
+      notAnObject: 'music-sun-005',
+    },
+  });
+  assert.deepEqual(parsed.questMusic, {
+    'race-qt-26-0226-panel-001-001': { musicId: 'music-sun-005', chartId: 'chart-sun-005-001' },
+  });
+  assert.deepEqual(racePlugin.parseDraft({ raceId: RACE_ID, questMusic: 'nope' }).questMusic, {});
 });
 
 testWithMaster('a derived draft ships the default starting race points', () => {

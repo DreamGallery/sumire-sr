@@ -12,13 +12,14 @@ import {
   draftFromUnknown,
   draftSavePayload,
   errorAt,
-  fromDatetimeLocal,
   groupIssuesByPath,
   moveBoxItem,
+  parseDatetimeLocal,
   removeBoxItem,
   storedNpcRosters,
   toDatetimeLocal,
   withDraftValue,
+  type DatetimeLocalFailure,
   type DraftBox,
   type DraftBoxItem,
   type DraftNpcRoster,
@@ -137,6 +138,23 @@ function describeError(error: unknown): string {
     return `request failed (${error.status})`;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The inline message for a schedule field the browser could not convert. An
+ * empty or malformed field means the author still owes a time; an impossible
+ * calendar date and a wall clock skipped by daylight saving each get their own
+ * explanation so the author is not told to retype a time they already chose.
+ */
+function datetimeLocalError(reason: DatetimeLocalFailure): string {
+  switch (reason) {
+    case 'invalid-date':
+      return "That date doesn't exist.";
+    case 'nonexistent-time':
+      return "That time doesn't exist in your time zone (daylight-saving change). Pick a time outside the skipped hour.";
+    case 'invalid-format':
+      return 'All three times are required.';
+  }
 }
 
 function scheduleRowsOf(rows: EventScheduleRow[]): ScheduleDraftRow[] {
@@ -868,23 +886,43 @@ export function EventEditorPage({ id, user }: { id: string; user: AdminSessionUs
     const payload: { startsAt: string; endsAt: string; exchangeEndsAt: string; enabled: boolean }[] =
       [];
     for (const row of rows) {
-      const startsAt = fromDatetimeLocal(row.startsAt);
-      const endsAt = fromDatetimeLocal(row.endsAt);
-      const exchangeEndsAt = fromDatetimeLocal(row.exchangeEndsAt);
-      if (startsAt === null || endsAt === null || exchangeEndsAt === null) {
+      const startsAt = parseDatetimeLocal(row.startsAt);
+      const endsAt = parseDatetimeLocal(row.endsAt);
+      const exchangeEndsAt = parseDatetimeLocal(row.exchangeEndsAt);
+      // Report the first field that could not be converted, with its reason so
+      // an empty field, an impossible date and a skipped wall clock read
+      // differently.
+      let failure: string | null = null;
+      for (const parsed of [startsAt, endsAt, exchangeEndsAt]) {
+        if (!parsed.ok) {
+          failure = datetimeLocalError(parsed.reason);
+          break;
+        }
+      }
+      if (failure !== null) {
+        errors.push(failure);
+        continue;
+      }
+      // Narrow the three results; the loop above already rejects any failure.
+      if (!startsAt.ok || !endsAt.ok || !exchangeEndsAt.ok) {
         errors.push('All three times are required.');
         continue;
       }
-      if (!(startsAt < endsAt)) {
+      if (!(startsAt.iso < endsAt.iso)) {
         errors.push('Starts must be before ends.');
         continue;
       }
-      if (!(endsAt <= exchangeEndsAt)) {
+      if (!(endsAt.iso <= exchangeEndsAt.iso)) {
         errors.push('Ends must not be after exchange ends.');
         continue;
       }
       errors.push(null);
-      payload.push({ startsAt, endsAt, exchangeEndsAt, enabled: row.enabled });
+      payload.push({
+        startsAt: startsAt.iso,
+        endsAt: endsAt.iso,
+        exchangeEndsAt: exchangeEndsAt.iso,
+        enabled: row.enabled,
+      });
     }
     return { errors, payload };
   }
@@ -1311,13 +1349,16 @@ export function EventEditorPage({ id, user }: { id: string; user: AdminSessionUs
 
       {tab === 'schedule' ? (
         <div className="panel">
-          <p className="muted">Times are UTC. Overlapping playable windows are allowed but warned.</p>
+          <p className="muted">
+            Times are entered in your browser's local time zone and stored as UTC. Overlapping
+            playable windows are allowed but warned.
+          </p>
           <table>
             <thead>
               <tr>
-                <th>Starts (UTC)</th>
-                <th>Ends (UTC)</th>
-                <th>Exchange ends (UTC)</th>
+                <th>Starts</th>
+                <th>Ends</th>
+                <th>Exchange ends</th>
                 <th>Enabled</th>
                 <th />
               </tr>
@@ -2021,7 +2062,7 @@ export function EventListPage({ user }: { user: AdminSessionUser }) {
           </label>
           <span className="muted">
             {newKind === 'marathon'
-              ? 'The server seeds a default draft.'
+              ? 'For marathon or raid events, use "Import marathon event id" below — a blank default draft has no assets and will fail validation.'
               : 'A moshikoi love event is permanent: it has no schedule and is live once published.'}
           </span>
           <button type="submit" disabled={busy || newId.trim() === ''}>

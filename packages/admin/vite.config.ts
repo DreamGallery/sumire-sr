@@ -9,7 +9,17 @@ import react from '@vitejs/plugin-react';
  * HTTPS API listener; the index, Vite internals and build assets stay with the
  * dev server.
  */
-const API_PREFIXES = ['login', 'logout', 'session', 'bootstrap', 'users', 'events', 'rosters', 'lookup'];
+const API_PREFIXES = [
+  'login',
+  'logout',
+  'session',
+  'bootstrap',
+  'users',
+  'accounts',
+  'events',
+  'rosters',
+  'lookup',
+];
 
 export default defineConfig({
   base: '/sumire/admin/',

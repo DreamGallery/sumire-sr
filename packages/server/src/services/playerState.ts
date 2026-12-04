@@ -677,6 +677,12 @@ export function decodeJsonSingletonBlob(blob: string): Decoded | null {
   return JSON.parse(raw) as Decoded;
 }
 
+/** Encode a JSON document as the matching `json:` singleton blob. */
+export function encodeJsonSingletonBlob(value: Decoded): string {
+  const raw = JSON.stringify(value);
+  return JSON_SINGLETON_PREFIX + Buffer.from(raw, 'utf8').toString('base64');
+}
+
 async function readJsonSingleton(
   playerId: string,
   field: string,
@@ -701,14 +707,13 @@ async function writeJsonSingleton(
     .delete(playerEntities)
     .where(and(eq(playerEntities.playerId, playerId), eq(playerEntities.kind, field)));
   if (value === null) return;
-  const raw = JSON.stringify(value);
   await exec.insert(playerEntities).values({
     id: randomUUID(),
     playerId,
     kind: field,
     entityKey: '',
     ordinal: 0,
-    blob: JSON_SINGLETON_PREFIX + Buffer.from(raw, 'utf8').toString('base64'),
+    blob: encodeJsonSingletonBlob(value),
   });
 }
 

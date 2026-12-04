@@ -9,6 +9,8 @@ import test, { beforeEach } from 'node:test';
 import {
   compiledEvent,
   deleteEvent,
+  EventPublishValidationError,
+  eventRegistryRevision,
   eventWindowAt,
   initEventRegistry,
   openEvents,
@@ -18,6 +20,7 @@ import {
   resetEventRegistryForTests,
 } from './registry.ts';
 import { memoryEventStore, type EventStore } from './store.ts';
+import { registerEventPlugin, type EventPlugin } from './plugin.ts';
 import {
   catalogDrafts,
   marathonConfig,
@@ -589,4 +592,209 @@ test('publishing an edited moshikoi route map is visible to loveRoutes without a
     (await store.listSchedule()).filter((row) => row.eventId === MOSHIKOI_ID),
     [],
   );
+});
+
+// --- afterPersist hook ------------------------------------------------------
+//
+// A tiny plugin kind that is registered for these tests only. The hook must run
+// after the write is committed and before the registry reloads, and a failing
+// hook must never undo the write or skip the reload.
+
+interface HookDraft {
+  id: string;
+  name: string;
+}
+
+function hookPlugin(): EventPlugin<HookDraft, Record<string, never>> {
+  return {
+    kind: 'test-hook',
+    schema: { fields: [] },
+    parseDraft(raw) {
+      const value = raw as Partial<HookDraft> | null;
+      if (typeof value?.id !== 'string' || typeof value?.name !== 'string') {
+        throw new Error('test hook draft needs id and name');
+      }
+      return { id: value.id, name: value.name };
+    },
+    draftId: (draft) => draft.id,
+    draftTitle: (draft) => draft.name,
+    draftSchedule: () => undefined,
+    async importFromMaster(eventId) {
+      return { id: eventId, name: eventId };
+    },
+    validate: () => [],
+    compile: () => ({} as Record<string, never>),
+    stateImpact: () => [],
+  };
+}
+
+async function initHookEvent(plugin: EventPlugin<HookDraft, Record<string, never>>): Promise<void> {
+  registerEventPlugin(plugin);
+  const draft: HookDraft = { id: 'hook-event', name: 'Hook' };
+  await initEventRegistry({ store, drafts: [{ kind: 'test-hook', draft }] });
+}
+
+test('afterPersist runs after the write and before the registry reload', async () => {
+  const plugin = hookPlugin();
+  let revisionAtHook = -1;
+  let versionAtHook = -1;
+  plugin.afterPersist = async () => {
+    revisionAtHook = eventRegistryRevision();
+    versionAtHook = (await store.getDefinition('hook-event'))!.publishedVersion;
+  };
+  await initHookEvent(plugin);
+  const before = eventRegistryRevision();
+
+  const result = await publishEventDefinition('hook-event', {
+    draft: { id: 'hook-event', name: 'Hook v2' },
+    by: 'tester',
+  });
+
+  assert.equal(versionAtHook, 2, 'the publish is committed before the hook runs');
+  assert.equal(revisionAtHook, before, 'the hook runs before the registry reload');
+  assert.ok(eventRegistryRevision() > before, 'the reload still happened');
+  assert.equal(result.version, 2);
+  assert.equal(result.clientMasterWarning, undefined);
+  const published = (await store.getDefinition('hook-event'))!.published as HookDraft;
+  assert.equal(published.name, 'Hook v2');
+});
+
+test('a throwing afterPersist still publishes and reloads, and reports a warning', async () => {
+  const plugin = hookPlugin();
+  plugin.afterPersist = async () => {
+    throw new Error('client master overlay exploded');
+  };
+  await initHookEvent(plugin);
+  const before = eventRegistryRevision();
+
+  const logged: string[] = [];
+  const original = console.error;
+  let result: Awaited<ReturnType<typeof publishEventDefinition>> | undefined;
+  try {
+    console.error = (...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    };
+    result = await publishEventDefinition('hook-event', {
+      draft: { id: 'hook-event', name: 'Hook v2' },
+      by: 'tester',
+    });
+  } finally {
+    console.error = original;
+  }
+
+  assert.ok(result);
+  assert.equal(result.version, 2);
+  assert.equal(result.clientMasterWarning, 'client master overlay exploded');
+  assert.equal((await store.getDefinition('hook-event'))!.publishedVersion, 2);
+  assert.ok(eventRegistryRevision() > before, 'the reload still happened');
+  assert.ok(
+    logged.some((line) => line.includes('hook-event') && line.includes('client master overlay exploded')),
+    'the failure is logged with the event id',
+  );
+});
+
+test('deleteEvent runs afterPersist before the reload', async () => {
+  const plugin = hookPlugin();
+  let calls = 0;
+  let revisionAtHook = -1;
+  plugin.afterPersist = async () => {
+    calls += 1;
+    revisionAtHook = eventRegistryRevision();
+  };
+  await initHookEvent(plugin);
+  const before = eventRegistryRevision();
+
+  await deleteEvent('hook-event', { by: 'tester' });
+
+  assert.equal(calls, 1);
+  assert.equal(revisionAtHook, before);
+  assert.ok(eventRegistryRevision() > before);
+  assert.equal(await store.getDefinition('hook-event'), undefined);
+});
+
+// --- mutation lock ----------------------------------------------------------
+//
+// Publish/rollback/delete bodies are serialized: a publish's afterPersist hook
+// (the race client overlay build) must never observe another mutation's
+// committed write before the reload that advertises it, and a failed mutation
+// must not block the next one.
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** Let every pending promise chain reach its next await point. */
+async function settle(turns = 20): Promise<void> {
+  for (let index = 0; index < turns; index += 1) {
+    await new Promise<void>((done) => setImmediate(done));
+  }
+}
+
+test('a second publish does not write while the first publish hook runs', async () => {
+  const entered = deferred();
+  const release = deferred();
+  const plugin = hookPlugin();
+  const versionsDuringHook: number[] = [];
+  let revisionDuringHook = -1;
+  let hookCalls = 0;
+  plugin.afterPersist = async () => {
+    hookCalls += 1;
+    // Only the first publish is held inside its hook; the second one runs after
+    // it completes, and its own hook is not what this test observes.
+    if (hookCalls > 1) return;
+    entered.resolve();
+    // Hold the first publish inside its hook while the second one is queued.
+    await release.promise;
+    versionsDuringHook.push((await store.getDefinition('hook-event'))!.publishedVersion);
+    revisionDuringHook = eventRegistryRevision();
+  };
+  await initHookEvent(plugin);
+  const before = eventRegistryRevision();
+
+  const first = publishEventDefinition('hook-event', {
+    draft: { id: 'hook-event', name: 'Hook v2' },
+  });
+  await entered.promise;
+  const second = publishEventDefinition('hook-event', {
+    draft: { id: 'hook-event', name: 'Hook v3' },
+  });
+  await settle();
+  assert.equal(
+    (await store.getDefinition('hook-event'))!.publishedVersion,
+    2,
+    'the second publish write is not visible while the first hook runs',
+  );
+  release.resolve();
+
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.deepEqual(versionsDuringHook, [2], 'the first hook sees only its own write');
+  assert.equal(revisionDuringHook, before, 'the registry has not reloaded during the hook');
+  assert.equal(firstResult.version, 2);
+  assert.equal(secondResult.version, 3);
+  const published = (await store.getDefinition('hook-event'))!.published as HookDraft;
+  assert.equal(published.name, 'Hook v3');
+});
+
+test('a failed publish does not block the next publish', async () => {
+  const plugin = hookPlugin();
+  plugin.validate = (draft) =>
+    draft.name === 'bad'
+      ? [{ path: 'name', message: 'name must not be bad', severity: 'error' }]
+      : [];
+  await initHookEvent(plugin);
+
+  await assert.rejects(
+    publishEventDefinition('hook-event', { draft: { id: 'hook-event', name: 'bad' } }),
+    (error: unknown) => error instanceof EventPublishValidationError,
+  );
+
+  const result = await publishEventDefinition('hook-event', {
+    draft: { id: 'hook-event', name: 'Hook v2' },
+  });
+  assert.equal(result.version, 2);
+  assert.equal((await store.getDefinition('hook-event'))!.publishedVersion, 2);
 });

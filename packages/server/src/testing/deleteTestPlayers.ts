@@ -48,6 +48,25 @@ export async function deleteTestPlayers(
   accountIds: string[],
 ): Promise<void> {
   if (playerIds.length === 0 && accountIds.length === 0) return;
+  // A concurrent writer (the dev server's race payout timer, another suite) can
+  // insert a row referencing a test player after the sweep deleted that table
+  // and before `delete from players` runs. Postgres then reports a foreign-key
+  // violation (23503); the next attempt sweeps the new row too.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await deleteOnce(playerIds, accountIds);
+      return;
+    } catch (error) {
+      // drizzle may wrap the driver's PostgresError; its code is then on `cause`.
+      const err = error as { code?: unknown; cause?: { code?: unknown } } | null;
+      const code = err?.code ?? err?.cause?.code;
+      if (code !== '23503' || attempt >= 5) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+    }
+  }
+}
+
+async function deleteOnce(playerIds: string[], accountIds: string[]): Promise<void> {
   await db.transaction(async (tx) => {
     if (playerIds.length > 0) {
       for (const { tbl, col } of await foreignKeysTo(tx, 'players')) {

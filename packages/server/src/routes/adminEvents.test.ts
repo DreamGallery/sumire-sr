@@ -159,8 +159,8 @@ function draft(id = EVENT_ID, overrides: Record<string, unknown> = {}): Record<s
     id,
     name: 'Admin event',
     type: 1,
-    assetId: '',
-    bannerAssetId: '',
+    assetId: 'event-marathon-admin',
+    bannerAssetId: 'img_banner_l_event-marathon-admin',
     boxGachaGroupId: '',
     initialStamina: 10,
     staminaRecoveryMinutes: 5,
@@ -378,7 +378,7 @@ test('PUT draft rejects changing read-only fields and leaves them unchanged', as
 
   const detail = await call(app, editor, 'GET', `/sumire/admin/events/${EVENT_ID}`);
   const stored = detail.json() as { draft: { assetId: string } };
-  assert.equal(stored.draft.assetId, '');
+  assert.equal(stored.draft.assetId, 'event-marathon-admin');
 
   // A non-read-only field still saves.
   const editable = await call(app, editor, 'PUT', `/sumire/admin/events/${EVENT_ID}/draft`, {
@@ -389,13 +389,13 @@ test('PUT draft rejects changing read-only fields and leaves them unchanged', as
 
   // Sending read-only values unchanged is allowed.
   const unchanged = await call(app, editor, 'PUT', `/sumire/admin/events/${EVENT_ID}/draft`, {
-    draft: draft(EVENT_ID, { assetId: '', initialStamina: 30 }),
+    draft: draft(EVENT_ID, { assetId: 'event-marathon-admin', initialStamina: 30 }),
   });
   assert.equal(unchanged.statusCode, 200, unchanged.body);
 
   const after = await call(app, editor, 'GET', `/sumire/admin/events/${EVENT_ID}`);
   const afterDraft = (after.json() as { draft: { assetId: string; initialStamina: number } }).draft;
-  assert.equal(afterDraft.assetId, '');
+  assert.equal(afterDraft.assetId, 'event-marathon-admin');
   assert.equal(afterDraft.initialStamina, 30);
 });
 
@@ -600,6 +600,154 @@ test('POST / without a draft uses the kind plugin default draft', async (t) => {
   });
   assert.equal(malformed.statusCode, 400, malformed.body);
   assert.equal((malformed.json() as { error?: string }).error, 'draft must be an object');
+});
+
+test('a blank default marathon draft fails validation and publish with an import hint', async (t) => {
+  const { app, adminStore, eventStore } = makeApp();
+  t.after(() => app.close());
+  await seed(eventStore);
+  const publisher = await loginRole(app, adminStore, 'publisher');
+
+  const created = await call(app, publisher, 'POST', '/sumire/admin/events', {
+    id: 'plain-marathon',
+    kind: 'marathon',
+    title: 'Plain',
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const createdBody = created.json() as {
+    publishedVersion: number;
+    draft: { assetId: string; bannerAssetId: string };
+  };
+  assert.equal(createdBody.publishedVersion, 0);
+  assert.equal(createdBody.draft.assetId, '');
+  assert.equal(createdBody.draft.bannerAssetId, '');
+
+  const validate = await call(app, publisher, 'POST', '/sumire/admin/events/plain-marathon/validate', {});
+  assert.equal(validate.statusCode, 200, validate.body);
+  const validation = validate.json() as {
+    ok: boolean;
+    errors: { path: string; message: string; severity: string }[];
+  };
+  assert.equal(validation.ok, false);
+  assert.deepEqual(validation.errors.map((error) => error.path), ['assetId']);
+  assert.equal(
+    validation.errors[0]?.message,
+    'Event asset id / banner asset id are empty. "Import marathon event id" fills them when master has them; if master has none for this event, enter them by hand.',
+  );
+  assert.equal(validation.errors[0]?.severity, 'error');
+
+  const publish = await call(app, publisher, 'POST', '/sumire/admin/events/plain-marathon/publish');
+  assert.equal(publish.statusCode, 400, publish.body);
+  const publishErrors = (publish.json() as { errors: { path: string; message: string }[] }).errors;
+  assert.deepEqual(publishErrors.map((error) => error.path), ['assetId']);
+  assert.equal(
+    publishErrors[0]?.message,
+    'Event asset id / banner asset id are empty. "Import marathon event id" fills them when master has them; if master has none for this event, enter them by hand.',
+  );
+});
+
+test('marathon type 0 fails validation with an import hint', async (t) => {
+  const { app, adminStore, eventStore } = makeApp();
+  t.after(() => app.close());
+  await seed(eventStore);
+  const publisher = await loginRole(app, adminStore, 'publisher');
+
+  const created = await call(app, publisher, 'POST', '/sumire/admin/events', {
+    id: 'invalid-marathon-type',
+    kind: 'marathon',
+    title: 'Invalid type',
+    draft: draft('invalid-marathon-type', { type: 0 }),
+  });
+  assert.equal(created.statusCode, 201, created.body);
+
+  const validate = await call(
+    app,
+    publisher,
+    'POST',
+    '/sumire/admin/events/invalid-marathon-type/validate',
+    {},
+  );
+  assert.equal(validate.statusCode, 200, validate.body);
+  const validation = validate.json() as {
+    ok: boolean;
+    errors: { path: string; message: string; severity: string }[];
+  };
+  assert.equal(validation.ok, false);
+  assert.equal(validation.errors.length, 1);
+  assert.equal(validation.errors[0]?.path, 'type');
+  assert.equal(validation.errors[0]?.severity, 'error');
+  assert.equal(
+    validation.errors[0]?.message,
+    'Marathon type is not set (0 = Unknown). Use "Import marathon event id" to fill it from master, or set type 1 (normal) or 2 (raid).',
+  );
+});
+
+test('a marathon draft with a type but empty assets reports only the assets problem', async (t) => {
+  const { app, adminStore, eventStore } = makeApp();
+  t.after(() => app.close());
+  await seed(eventStore);
+  const publisher = await loginRole(app, adminStore, 'publisher');
+
+  const created = await call(app, publisher, 'POST', '/sumire/admin/events', {
+    id: 'assets-only-marathon',
+    kind: 'marathon',
+    title: 'Assets only',
+    draft: draft('assets-only-marathon', { type: 2, assetId: '', bannerAssetId: '' }),
+  });
+  assert.equal(created.statusCode, 201, created.body);
+
+  const validate = await call(
+    app,
+    publisher,
+    'POST',
+    '/sumire/admin/events/assets-only-marathon/validate',
+    {},
+  );
+  assert.equal(validate.statusCode, 200, validate.body);
+  const validation = validate.json() as {
+    ok: boolean;
+    errors: { path: string; message: string }[];
+  };
+  assert.equal(validation.ok, false);
+  assert.deepEqual(validation.errors.map((error) => error.path), ['assetId']);
+  assert.equal(
+    validation.errors[0]?.message,
+    'Event asset id / banner asset id are empty. "Import marathon event id" fills them when master has them; if master has none for this event, enter them by hand.',
+  );
+});
+
+test('a marathon draft with assets but type 0 reports only the type problem', async (t) => {
+  const { app, adminStore, eventStore } = makeApp();
+  t.after(() => app.close());
+  await seed(eventStore);
+  const publisher = await loginRole(app, adminStore, 'publisher');
+
+  const created = await call(app, publisher, 'POST', '/sumire/admin/events', {
+    id: 'type-only-marathon',
+    kind: 'marathon',
+    title: 'Type only',
+    draft: draft('type-only-marathon', { type: 0 }),
+  });
+  assert.equal(created.statusCode, 201, created.body);
+
+  const validate = await call(
+    app,
+    publisher,
+    'POST',
+    '/sumire/admin/events/type-only-marathon/validate',
+    {},
+  );
+  assert.equal(validate.statusCode, 200, validate.body);
+  const validation = validate.json() as {
+    ok: boolean;
+    errors: { path: string; message: string }[];
+  };
+  assert.equal(validation.ok, false);
+  assert.deepEqual(validation.errors.map((error) => error.path), ['type']);
+  assert.equal(
+    validation.errors[0]?.message,
+    'Marathon type is not set (0 = Unknown). Use "Import marathon event id" to fill it from master, or set type 1 (normal) or 2 (raid).',
+  );
 });
 
 test('POST / rejects an explicitly null draft', async (t) => {
@@ -1077,6 +1225,52 @@ test('schedule replace validates windows, persists rows and reports overlap warn
   const schedule = (detail.json() as { schedule: { eventId: string; enabled: boolean }[] }).schedule;
   assert.equal(schedule.length, 1);
   assert.equal(schedule[0]?.eventId, EVENT_ID);
+});
+
+test('schedule replace round-trips non-midnight UTC instants without drift', async (t) => {
+  const { app, adminStore, eventStore } = makeApp();
+  t.after(() => app.close());
+  await seed(eventStore);
+  const publisher = await loginRole(app, adminStore, 'publisher');
+  const expected = [
+    {
+      startsAt: '2026-11-26T02:30:05.000Z',
+      endsAt: '2026-12-03T02:30:05.000Z',
+      exchangeEndsAt: '2026-12-10T02:30:05.000Z',
+    },
+  ];
+
+  const saved = await call(app, publisher, 'PUT', `/sumire/admin/events/${EVENT_ID}/schedule`, {
+    schedules: [{ ...expected[0], enabled: true }],
+  });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const savedBody = saved.json() as {
+    schedule: Array<{ startsAt: string; endsAt: string; exchangeEndsAt: string }>;
+    warnings: string[];
+  };
+  assert.deepEqual(
+    savedBody.schedule.map(({ startsAt, endsAt, exchangeEndsAt }) => ({
+      startsAt,
+      endsAt,
+      exchangeEndsAt,
+    })),
+    expected,
+  );
+  assert.deepEqual(savedBody.warnings, []);
+
+  const detail = await call(app, publisher, 'GET', `/sumire/admin/events/${EVENT_ID}`);
+  assert.equal(detail.statusCode, 200, detail.body);
+  const detailBody = detail.json() as {
+    schedule: Array<{ startsAt: string; endsAt: string; exchangeEndsAt: string }>;
+  };
+  assert.deepEqual(
+    detailBody.schedule.map(({ startsAt, endsAt, exchangeEndsAt }) => ({
+      startsAt,
+      endsAt,
+      exchangeEndsAt,
+    })),
+    expected,
+  );
 });
 
 // Delete

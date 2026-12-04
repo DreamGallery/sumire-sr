@@ -31,12 +31,19 @@ import {
   AppRpcError,
   ERROR_ACTION,
   ERROR_CODE,
+  MIGRATE_PASSWORD_ERROR_ACTION,
   MIGRATION_ERROR_ACTION,
 } from './errors.ts';
 import type { RpcContext } from './handlers.ts';
 // Registers the `Solis.Common.Proto.Transaction.User` shape for LinkedUser.
 import '@sumire-sr/protocol/gen/Solis_Common_Proto_Transaction_User.ts';
 import { message } from '../messages.ts';
+import {
+  clearLockout,
+  getLockout,
+  isLocked,
+  recordLoginFailure,
+} from '../db/loginLockouts.ts';
 
 const USER_MSG = 'Solis.Common.Proto.Transaction.User';
 const ONETIME_TTL_MS = 10 * 60 * 1000;
@@ -46,6 +53,7 @@ const RATE_MAX_FAILURES = 5;
 // One dialog for both unknown-id and wrong-password failures: the client must
 // not be able to tell the two apart.
 const ID_OR_PASSWORD_INCORRECT_MESSAGE = message('idOrPasswordIncorrect');
+const ACCOUNT_LOCKED_MESSAGE = message('accountLocked');
 const OWN_ACCOUNT_MESSAGE = message('ownAccount');
 const RATE_LIMITED_MESSAGE = message('rateLimited');
 const EXPIRED_TOKEN_MESSAGE = message('expiredToken');
@@ -77,12 +85,12 @@ function logOutcome(ctx: RpcContext, seedId: string, ok: boolean, reason: string
 }
 
 // In-memory failure window (per process): 5 failures per 15 minutes for each
-// client IP and for each submitted user id. Restarting clears it, which is fine
-// for a single-process private server.
-const failureLog = new Map<string, number[]>();
+// client IP. Restarting clears this coarse limiter; the DB lockout keyed by the
+// submitted user id is the durable account-level protection.
+const failureLog = new Map<string, { t: number; uid: string }[]>();
 
-function recentFailures(key: string, now: number): number[] {
-  const recent = (failureLog.get(key) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
+function recentFailures(key: string, now: number): { t: number; uid: string }[] {
+  const recent = (failureLog.get(key) ?? []).filter(({ t }) => now - t < RATE_WINDOW_MS);
   if (recent.length === 0) failureLog.delete(key);
   else failureLog.set(key, recent);
   return recent;
@@ -92,12 +100,33 @@ function isRateLimited(keys: string[], now: number): boolean {
   return keys.some((key) => recentFailures(key, now).length >= RATE_MAX_FAILURES);
 }
 
-function recordFailure(keys: string[], now: number): void {
+function recordFailure(keys: string[], now: number, uid: string): void {
   for (const key of keys) {
     const recent = recentFailures(key, now);
-    recent.push(now);
+    recent.push({ t: now, uid });
     failureLog.set(key, recent);
   }
+}
+
+/**
+ * Lets an admin unlock/reset give the player back their attempts without a
+ * restart; failures for other ids from the same IP still count.
+ */
+export function clearIpFailuresForUser(userId: string): number {
+  const normalizedUserId = userId.trim().toUpperCase();
+  let removed = 0;
+  for (const [key, failures] of failureLog) {
+    const remaining = failures.filter((failure) => {
+      if (failure.uid === normalizedUserId) {
+        removed += 1;
+        return false;
+      }
+      return true;
+    });
+    if (remaining.length === 0) failureLog.delete(key);
+    else if (remaining.length !== failures.length) failureLog.set(key, remaining);
+  }
+  return removed;
 }
 
 register('Migration:List', async (ctx) => {
@@ -136,13 +165,22 @@ register('Migration:MigratePassword', async (ctx) => {
   const userId = str(ctx.request?.UserId).trim().toUpperCase();
   const password = str(ctx.request?.Password);
   const ip = ctx.fastifyReq.ip || 'unknown';
-  const keys = [`ip:${ip}`, `uid:${userId || '-'}`];
+  const ipKey = `ip:${ip}`;
   const now = Date.now();
+  const nowDate = new Date(now);
   const seedId = userId || '-';
 
-  if (isRateLimited(keys, now)) {
+  if (isRateLimited([ipKey], now)) {
     logOutcome(ctx, seedId, false, 'rate-limited');
-    throw new AppRpcError(ERROR_CODE.PASSWORD_MIGRATION_FAILED, MIGRATION_ERROR_ACTION, RATE_LIMITED_MESSAGE);
+    throw new AppRpcError(ERROR_CODE.PASSWORD_MIGRATION_FAILED, MIGRATE_PASSWORD_ERROR_ACTION, RATE_LIMITED_MESSAGE);
+  }
+
+  if (userId) {
+    const lock = await getLockout(userId);
+    if (isLocked(lock, nowDate)) {
+      logOutcome(ctx, seedId, false, 'locked');
+      throw new AppRpcError(ERROR_CODE.PASSWORD_MIGRATION_FAILED, MIGRATE_PASSWORD_ERROR_ACTION, ACCOUNT_LOCKED_MESSAGE);
+    }
   }
 
   const [acct] = await db
@@ -156,20 +194,29 @@ register('Migration:MigratePassword', async (ctx) => {
   // account must cost the same time as a wrong password.
   const matched = verifyPassword(password, credential?.passwordHash ?? DUMMY_PASSWORD_HASH);
   if (!acct || !credential || !matched) {
-    recordFailure(keys, now);
+    recordFailure([ipKey], now, userId);
+    const reason = !acct ? 'unknown-account' : !credential ? 'no-credentials' : 'wrong-password';
+    if (userId) {
+      const row = await recordLoginFailure(userId, nowDate);
+      if (isLocked(row, nowDate)) {
+        logOutcome(ctx, seedId, false, `${reason}+locked`);
+        throw new AppRpcError(ERROR_CODE.PASSWORD_MIGRATION_FAILED, MIGRATE_PASSWORD_ERROR_ACTION, ACCOUNT_LOCKED_MESSAGE);
+      }
+    }
     // Unknown id, missing credentials and a wrong password share one client
     // response; only the server-side log line tells them apart.
-    logOutcome(ctx, seedId, false, !acct ? 'unknown-account' : !credential ? 'no-credentials' : 'wrong-password');
+    logOutcome(ctx, seedId, false, reason);
     throw new AppRpcError(
       ERROR_CODE.PASSWORD_MIGRATION_FAILED,
-      MIGRATION_ERROR_ACTION,
+      MIGRATE_PASSWORD_ERROR_ACTION,
       ID_OR_PASSWORD_INCORRECT_MESSAGE,
     );
   }
 
+  await clearLockout(userId);
   if (acct.id === accountIdOf(ctx)) {
     logOutcome(ctx, seedId, false, 'own-account');
-    throw new AppRpcError(ERROR_CODE.PASSWORD_MIGRATION_FAILED, MIGRATION_ERROR_ACTION, OWN_ACCOUNT_MESSAGE);
+    throw new AppRpcError(ERROR_CODE.PASSWORD_MIGRATION_FAILED, MIGRATE_PASSWORD_ERROR_ACTION, OWN_ACCOUNT_MESSAGE);
   }
 
   const [player] = await db.select().from(players).where(eq(players.accountId, acct.id)).limit(1);

@@ -20,12 +20,25 @@ import type {
 } from '../types.ts';
 import { EventEditorPage } from './EventEditorPage.tsx';
 
+declare const process: { env: Record<string, string | undefined> };
+
 vi.mock('../api.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api.ts')>();
   return { ...actual, get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() };
 });
 
 const EVENT_ID = 'evt-1';
+
+async function withTz<T>(tz: string, fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.TZ;
+  process.env.TZ = tz;
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+}
 
 const DRAFT = {
   id: EVENT_ID,
@@ -178,45 +191,66 @@ describe('EventEditorPage', () => {
     expect((validate as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('sends schedule times with Z suffixes and full seconds', async () => {
-    const writer = userEvent.setup();
-    render(<EventEditorPage id={EVENT_ID} user={user('publisher')} />);
+  it('converts schedule inputs from local time and saves exact UTC instants', () =>
+    withTz('America/Los_Angeles', async () => {
+      const writer = userEvent.setup();
+      render(<EventEditorPage id={EVENT_ID} user={user('publisher')} />);
 
-    await writer.click(await screen.findByRole('tab', { name: 'Schedule' }));
-    const starts = screen.getAllByDisplayValue('2026-02-01T00:00:07')[0] as HTMLInputElement;
-    expect(starts.getAttribute('step')).toBe('1');
-    expect(screen.getByDisplayValue('2026-02-02T00:00:07')).toBeTruthy();
-    expect(screen.getByDisplayValue('2026-02-03T00:00:07')).toBeTruthy();
+      await writer.click(await screen.findByRole('tab', { name: 'Schedule' }));
+      const starts = screen.getAllByDisplayValue('2026-01-31T16:00:07')[0] as HTMLInputElement;
+      expect(starts.getAttribute('step')).toBe('1');
+      expect(screen.getByDisplayValue('2026-02-01T16:00:07')).toBeTruthy();
+      expect(screen.getByDisplayValue('2026-02-02T16:00:07')).toBeTruthy();
 
-    await writer.click(screen.getByRole('button', { name: 'Save schedule' }));
+      await writer.click(screen.getByRole('button', { name: 'Save schedule' }));
 
-    await waitFor(() => {
-      expect(vi.mocked(put)).toHaveBeenCalledWith(`/events/${EVENT_ID}/schedule`, {
-        schedules: [
-          {
-            startsAt: '2026-02-01T00:00:07.000Z',
-            endsAt: '2026-02-02T00:00:07.000Z',
-            exchangeEndsAt: '2026-02-03T00:00:07.000Z',
-            enabled: true,
-          },
-        ],
+      await waitFor(() => {
+        expect(vi.mocked(put)).toHaveBeenCalledWith(`/events/${EVENT_ID}/schedule`, {
+          schedules: [
+            {
+              startsAt: '2026-02-01T00:00:07.000Z',
+              endsAt: '2026-02-02T00:00:07.000Z',
+              exchangeEndsAt: '2026-02-03T00:00:07.000Z',
+              enabled: true,
+            },
+          ],
+        });
       });
-    });
-    expect(await screen.findByText('Schedule saved.')).toBeTruthy();
-  });
+      expect(await screen.findByText('Schedule saved.')).toBeTruthy();
+    }));
 
-  it('blocks an invalid schedule row before the request', async () => {
-    const writer = userEvent.setup();
-    render(<EventEditorPage id={EVENT_ID} user={user('publisher')} />);
+  it('blocks an invalid schedule row before the request', () =>
+    withTz('America/Los_Angeles', async () => {
+      const writer = userEvent.setup();
+      render(<EventEditorPage id={EVENT_ID} user={user('publisher')} />);
 
-    await writer.click(await screen.findByRole('tab', { name: 'Schedule' }));
-    const starts = (await screen.findByDisplayValue('2026-02-01T00:00:07')) as HTMLInputElement;
-    fireEvent.change(starts, { target: { value: '' } });
-    await writer.click(screen.getByRole('button', { name: 'Save schedule' }));
+      await writer.click(await screen.findByRole('tab', { name: 'Schedule' }));
+      const starts = (await screen.findByDisplayValue('2026-01-31T16:00:07')) as HTMLInputElement;
+      fireEvent.change(starts, { target: { value: '' } });
+      await writer.click(screen.getByRole('button', { name: 'Save schedule' }));
 
-    expect(await screen.findByText('All three times are required.')).toBeTruthy();
-    expect(vi.mocked(put)).not.toHaveBeenCalled();
-  });
+      expect(await screen.findByText('All three times are required.')).toBeTruthy();
+      expect(vi.mocked(put)).not.toHaveBeenCalled();
+    }));
+
+  it('explains a schedule time skipped by daylight saving instead of shifting it', () =>
+    withTz('America/Los_Angeles', async () => {
+      const writer = userEvent.setup();
+      render(<EventEditorPage id={EVENT_ID} user={user('publisher')} />);
+
+      await writer.click(await screen.findByRole('tab', { name: 'Schedule' }));
+      const starts = (await screen.findByDisplayValue('2026-01-31T16:00:07')) as HTMLInputElement;
+      // 2026-03-08T02:30 does not exist in America/Los_Angeles.
+      fireEvent.change(starts, { target: { value: '2026-03-08T02:30:07' } });
+      await writer.click(screen.getByRole('button', { name: 'Save schedule' }));
+
+      expect(
+        await screen.findByText(
+          "That time doesn't exist in your time zone (daylight-saving change). Pick a time outside the skipped hour.",
+        ),
+      ).toBeTruthy();
+      expect(vi.mocked(put)).not.toHaveBeenCalled();
+    }));
 
   it.each([
     { label: 'null', rosters: null, absent: false },
@@ -1244,6 +1278,8 @@ describe('EventEditorPage race events', () => {
             venus: {
               questId: VENUS_QUEST_ID,
               questName: 'Panel duel 1',
+              musicId: 'music-moon-008',
+              chartId: 'chart-moon-008-001',
               difficultyNumber: 1,
               difficultyLevel: 10,
               clearScore: 120000,

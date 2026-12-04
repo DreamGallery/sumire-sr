@@ -361,27 +361,94 @@ export function errorAt(issues: readonly ValidationIssue[], path: string): strin
 }
 
 /**
- * Render an ISO-8601 UTC timestamp as the value of a `datetime-local` input,
- * always including seconds. The editor labels these inputs UTC, so no implicit
- * local-time conversion.
+ * Render an ISO-8601 UTC timestamp as a browser-local `datetime-local` value,
+ * always including seconds. Returns an empty string for a missing or invalid
+ * timestamp.
  */
 export function toDatetimeLocal(value: string | undefined): string {
-  if (typeof value !== 'string') return '';
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?/.exec(value);
-  if (match === null) return '';
-  return `${match[1]}:${match[2] ?? '00'}`;
+  if (typeof value !== 'string' || value === '') return '';
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return '';
+  const date = new Date(ms);
+  const pad = (part: number, width = 2) => String(part).padStart(width, '0');
+  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-/** The two accepted `datetime-local` spellings, with seconds optional. */
-const DATETIME_LOCAL_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/;
+/** A `datetime-local` value, with seconds optional. */
+const DATETIME_LOCAL_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+/** Why a `datetime-local` value could not be converted to a UTC instant. */
+export type DatetimeLocalFailure = 'invalid-format' | 'invalid-date' | 'nonexistent-time';
+
+/** The outcome of converting a `datetime-local` wall-clock value to UTC. */
+export type DatetimeLocalResult =
+  | { ok: true; iso: string }
+  | { ok: false; reason: DatetimeLocalFailure };
 
 /**
- * Turn a `datetime-local` value into the ISO-8601 UTC string the API wants.
- * Returns null for an empty, partial or otherwise malformed value so callers
- * can report a field error instead of sending a bogus timestamp.
+ * Parse a browser-local `datetime-local` wall-clock value into the canonical
+ * ISO-8601 UTC string the API wants, reporting why it could not be converted.
+ *
+ * `nonexistent-time` covers wall clocks skipped by a daylight-saving
+ * spring-forward in the browser's time zone (for example 02:30 in
+ * America/Los_Angeles on 2026-03-08, which JavaScript would otherwise shift to
+ * 03:30). Ambiguous fall-back times resolve to the first occurrence, which is
+ * what `new Date` already does.
+ */
+export function parseDatetimeLocal(value: string): DatetimeLocalResult {
+  const match = DATETIME_LOCAL_PATTERN.exec(value);
+  if (match === null) return { ok: false, reason: 'invalid-format' };
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] ?? '00');
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return { ok: false, reason: 'invalid-format' };
+  }
+  const date = new Date(year, month - 1, day, hour, minute, second, 0);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return { ok: false, reason: 'invalid-date' };
+  }
+  // The calendar day round-trips, but the clock may have been skipped by a
+  // daylight-saving transition; never report the shifted instant as the one
+  // the author asked for.
+  if (
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute ||
+    date.getSeconds() !== second
+  ) {
+    return { ok: false, reason: 'nonexistent-time' };
+  }
+  return { ok: true, iso: date.toISOString() };
+}
+
+/**
+ * Parse a browser-local `datetime-local` wall-clock value into the canonical
+ * ISO-8601 UTC string the API wants. Returns null for an empty, partial,
+ * out-of-range or impossible calendar value, and for a local time skipped by a
+ * daylight-saving transition (`parseDatetimeLocal` reports which).
  */
 export function fromDatetimeLocal(value: string): string | null {
-  if (!DATETIME_LOCAL_PATTERN.test(value)) return null;
-  const withSeconds = value.length === 16 ? `${value}:00` : value;
-  return `${withSeconds}.000Z`;
+  const result = parseDatetimeLocal(value);
+  return result.ok ? result.iso : null;
 }

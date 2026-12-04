@@ -222,7 +222,8 @@ const MOD_NAME = 'libil2cpp.so';
 // libil2cpp RVAs move between builds: HOOKS `off` is 6.0.2 (phase3d/dump),
 // `off603` is 6.0.3 (phase3d_603/dump_net). Set this to the installed versionName.
 // `off610` is 6.1.0, mapped from 6.0.3 by masked arm64 signature matching. Not yet tested on a device.
-const GAME_VERSION = '6.1.0';
+// `off611` is 6.1.1, mapped from 6.0.3 the same way; generic copies disambiguated by nearby dump.cs anchors.
+const GAME_VERSION = '6.1.1';
 const TRACE = {
   signature: true,
   requests: true,
@@ -368,32 +369,33 @@ function readDictStringString(dict, capLocal = 8) {
  * Hook table
  * ------------------------------------------------------------------------- */
 const HOOKS = [
-  { off: 0x6dc9aec, off603: 0x6dca47c, off610: 0x6dde36c, name: 'ApiBase.CreateRequestSignature', tag: 'signature' },
-  { off: 0x5ab69ac, off603: 0x5ab733c, off610: 0x5ac9eb8, name: 'ApiBase.ExecuteAsync', tag: 'requests' },
-  { off: 0x5ab658c, off603: 0x5ab6f1c, off610: 0x5ac9a98, name: 'ApiBase.ExecuteApiAsync', tag: 'requests' },
-  { off: 0x5ab5b48, off603: 0x5ab64d8, off610: 0x5ac9054, name: 'ApiBase.CreateHeader', tag: 'requests' },
-  { off: 0x6dc9a6c, off603: 0x6dca3fc, off610: 0x6dde2ec, name: 'ApiBase.CreateRequestId', tag: 'requests' },
-  { off: 0x6dc9dc4, off603: 0x6dca754, off610: 0x6dde644, name: 'ApiBase.GetUnixTimestamp', tag: 'requests' },
-  { off: 0x8799358, off603: 0x8799ce8, off610: 0x87b0644, name: 'MarshallerFactory.Encrypt', tag: 'encrypt' },
-  { off: 0x8799404, off603: 0x8799d94, off610: 0x87b06f0, name: 'MarshallerFactory.Decrypt', tag: 'decrypt' },
-  { off: 0x87994d0, off603: 0x8799e60, off610: 0x87b07bc, name: 'MarshallerFactory.CreateAesIV', tag: 'iv' },
-  { off: 0x8799704, off603: 0x879a094, off610: 0x87b09f0, name: 'MarshallerFactory.CompressBuffer', tag: 'compress' },
-  { off: 0x8799a3c, off603: 0x879a3cc, off610: 0x87b0d28, name: 'MarshallerFactory.DecompressBuffer', tag: 'compress' },
-  { off: 0x8799da0, off603: 0x879a730, off610: 0x87b108c, name: 'MarshallerFactory.MD5Hash', tag: 'md5' },
-  { off: 0x8799370, off603: 0x8799d00, off610: 0x87b065c, name: 'Crypto.Aes.Encrypt', tag: 'aeslow' },
-  { off: 0x8799424, off603: 0x8799db4, off610: 0x87b0710, name: 'Crypto.Aes.Decrypt', tag: 'aeslow' },
-  { off: 0x50409c0, off603: 0x5041350, off610: 0x504e410, name: 'Solis.AES.Encrypt', tag: 'aeslow' },
-  { off: 0x5040b00, off603: 0x5041490, off610: 0x504e550, name: 'Solis.AES.Decrypt', tag: 'aeslow' },
-  { off: 0x8798d58, off603: 0x87996e8, off610: 0x87b0044, name: 'CustomHttpMessageHandler.SendAsync', tag: 'http' },
-  { off: 0x46EA260, off603: 0x46eabf0, off610: 0x46f4c24, name: 'Api.CreateCustomHeader', tag: 'headers' },
-  { off: 0x5ab6aa8, off603: 0x5ab7438, off610: 0x5ac9fb4, name: 'ApiBase.ExecuteAsync<fsg>', tag: 'requests' },
-  { off: 0x5ab6684, off603: 0x5ab7014, off610: 0x5ac9b90, name: 'ApiBase.ExecuteApiAsync<fsg>', tag: 'requests' },
-  { off: 0x5ab6008, off603: 0x5ab6998, off610: 0x5ac9514, name: 'ApiBase.CreateHeader<fsg>', tag: 'requests' },
-  { off: 0x845db34, off603: 0x845e4c4, off610: 0x8474e20, name: 'Grpc.Metadata.Add', tag: 'headers' },
-  { off: 0x845dd6c, off603: 0x845e6fc, off610: 0x8475058, name: 'Grpc.Metadata.Add2', tag: 'headers' }
+  { off: 0x6dc9aec, off603: 0x6dca47c, off610: 0x6dde36c, off611: 0x6dde200, name: 'ApiBase.CreateRequestSignature', tag: 'signature' },
+  { off: 0x5ab69ac, off603: 0x5ab733c, off610: 0x5ac9eb8, off611: 0x5ac9d4c, name: 'ApiBase.ExecuteAsync', tag: 'requests' },
+  { off: 0x5ab658c, off603: 0x5ab6f1c, off610: 0x5ac9a98, off611: 0x5ac992c, name: 'ApiBase.ExecuteApiAsync', tag: 'requests' },
+  { off: 0x5ab5b48, off603: 0x5ab64d8, off610: 0x5ac9054, off611: 0x5ac8ee8, name: 'ApiBase.CreateHeader', tag: 'requests' },
+  { off: 0x6dc9a6c, off603: 0x6dca3fc, off610: 0x6dde2ec, off611: 0x6dde180, name: 'ApiBase.CreateRequestId', tag: 'requests' },
+  { off: 0x6dc9dc4, off603: 0x6dca754, off610: 0x6dde644, off611: 0x6dde4d8, name: 'ApiBase.GetUnixTimestamp', tag: 'requests' },
+  { off: 0x8799358, off603: 0x8799ce8, off610: 0x87b0644, off611: 0x87b04d8, name: 'MarshallerFactory.Encrypt', tag: 'encrypt' },
+  { off: 0x8799404, off603: 0x8799d94, off610: 0x87b06f0, off611: 0x87b0584, name: 'MarshallerFactory.Decrypt', tag: 'decrypt' },
+  { off: 0x87994d0, off603: 0x8799e60, off610: 0x87b07bc, off611: 0x87b0650, name: 'MarshallerFactory.CreateAesIV', tag: 'iv' },
+  { off: 0x8799704, off603: 0x879a094, off610: 0x87b09f0, off611: 0x87b0884, name: 'MarshallerFactory.CompressBuffer', tag: 'compress' },
+  { off: 0x8799a3c, off603: 0x879a3cc, off610: 0x87b0d28, off611: 0x87b0bbc, name: 'MarshallerFactory.DecompressBuffer', tag: 'compress' },
+  { off: 0x8799da0, off603: 0x879a730, off610: 0x87b108c, off611: 0x87b0f20, name: 'MarshallerFactory.MD5Hash', tag: 'md5' },
+  { off: 0x8799370, off603: 0x8799d00, off610: 0x87b065c, off611: 0x87b04f0, name: 'Crypto.Aes.Encrypt', tag: 'aeslow' },
+  { off: 0x8799424, off603: 0x8799db4, off610: 0x87b0710, off611: 0x87b05a4, name: 'Crypto.Aes.Decrypt', tag: 'aeslow' },
+  { off: 0x50409c0, off603: 0x5041350, off610: 0x504e410, off611: 0x504e2a4, name: 'Solis.AES.Encrypt', tag: 'aeslow' },
+  { off: 0x5040b00, off603: 0x5041490, off610: 0x504e550, off611: 0x504e3e4, name: 'Solis.AES.Decrypt', tag: 'aeslow' },
+  { off: 0x8798d58, off603: 0x87996e8, off610: 0x87b0044, off611: 0x87afed8, name: 'CustomHttpMessageHandler.SendAsync', tag: 'http' },
+  { off: 0x46EA260, off603: 0x46eabf0, off610: 0x46f4c24, off611: 0x46f4ab8, name: 'Api.CreateCustomHeader', tag: 'headers' },
+  { off: 0x5ab6aa8, off603: 0x5ab7438, off610: 0x5ac9fb4, off611: 0x5ac9e48, name: 'ApiBase.ExecuteAsync<fsg>', tag: 'requests' },
+  { off: 0x5ab6684, off603: 0x5ab7014, off610: 0x5ac9b90, off611: 0x5ac9a24, name: 'ApiBase.ExecuteApiAsync<fsg>', tag: 'requests' },
+  { off: 0x5ab6008, off603: 0x5ab6998, off610: 0x5ac9514, off611: 0x5ac93a8, name: 'ApiBase.CreateHeader<fsg>', tag: 'requests' },
+  { off: 0x845db34, off603: 0x845e4c4, off610: 0x8474e20, off611: 0x8474cb4, name: 'Grpc.Metadata.Add', tag: 'headers' },
+  { off: 0x845dd6c, off603: 0x845e6fc, off610: 0x8475058, off611: 0x8474eec, name: 'Grpc.Metadata.Add2', tag: 'headers' }
 ];
 if (GAME_VERSION === '6.0.3') for (const h of HOOKS) h.off = h.off603;
 if (GAME_VERSION === '6.1.0') for (const h of HOOKS) h.off = h.off610;
+if (GAME_VERSION === '6.1.1') for (const h of HOOKS) h.off = h.off611;
 
 function installPass() {
   const mod = Process.enumerateModules().find(m => m.name === MOD_NAME);

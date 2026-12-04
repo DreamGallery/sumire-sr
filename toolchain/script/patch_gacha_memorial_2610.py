@@ -31,8 +31,20 @@ Only when a blob actually changed is the manifest/tables entry refreshed and
 `master_refresh.refresh()` run to rebuild `out/rows` + `out/structured`, so a
 second run writes nothing and leaves the tree clean.
 
+Permanent-condition guard: `patch_gacha_conditions.py` rewrites the time
+Conditions of the banners in its `ACTIVE_GACHA_IDS` set to the permanent form
+(Term with NowAfter only). Re-importing the official fixture would revert those
+rows to their official NowBefore, so this script never updates a Condition that
+`patch_gacha_conditions.py` owns: such rows are kept as-is on import (and their
+`verify` comparison is skipped) when they already exist, and only inserted —
+with a reminder to re-run `patch_gacha_conditions.py` afterwards — when missing.
+The owned Ids are derived from `patch_gacha_conditions.py` itself (its
+`ACTIVE_GACHA_IDS`, mapped through the Gacha blob the same way it does), not
+duplicated here.
+
 Requires: sqlcipher3 (Python), node (proto encode/decode helper).
 """
+import ast
 import base64
 import hashlib
 import json
@@ -51,12 +63,40 @@ MANIFEST = f'{BASE}/out/manifest.json'
 TABLES_JSON = f'{BASE}/out/tables.json'
 TMP_IN = f'{BASE}/out/_patch_gacha_memorial_2610_in.json'
 TMP_OUT = f'{BASE}/out/_patch_gacha_memorial_2610_out.json'
+CONDITIONS_SCRIPT = f'{SCRIPT_DIR}/patch_gacha_conditions.py'
 
 import sqlcipher3.dbapi2 as dbi
+
+
+def load_active_gacha_ids():
+    """Read ACTIVE_GACHA_IDS out of patch_gacha_conditions.py without running it."""
+    tree = ast.parse(open(CONDITIONS_SCRIPT).read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == 'ACTIVE_GACHA_IDS' for t in node.targets
+        ):
+            return set(ast.literal_eval(node.value))
+    raise SystemExit(f'ACTIVE_GACHA_IDS not found in {CONDITIONS_SCRIPT}')
+
+
+def owned_condition_ids():
+    """Condition Ids patch_gacha_conditions.py keeps permanent.
+
+    Mirrors its mapping: ViewConditionId of every Gacha row whose Id is in its
+    ACTIVE_GACHA_IDS set (see patch_gacha_conditions.py).
+    """
+    gachas = json.load(open(f'{BASE}/out/structured/Gacha.json'))
+    active = load_active_gacha_ids()
+    return {
+        g['ViewConditionId'] for g in gachas
+        if g.get('Id') in active and g.get('ViewConditionId')
+    }
+
 
 fixture = json.load(open(FIXTURE))
 manifest = json.load(open(MANIFEST))
 tables = json.load(open(TABLES_JSON))
+owned_conditions = owned_condition_ids()
 
 
 def open_table(table):
@@ -153,6 +193,12 @@ changed = False
 # 1. Verify the fixture against rows already in the blobs. Any real mismatch
 #    (bytes differ AND the decoded objects differ) aborts before a single write.
 for table, rows in fixture['verify'].items():
+    if table == 'Condition':
+        for rid in [r['id'] for r in rows if r['id'] in owned_conditions]:
+            print(f'Condition {rid}: owned by patch_gacha_conditions.py, verify skipped')
+        rows = [r for r in rows if r['id'] not in owned_conditions]
+        if not rows:
+            continue
     ids = [r['id'] for r in rows]
     stored = {r['Id']: base64.b64decode(r['data']) for r in fetch_rows(table, ids)}
     missing = set(ids) - set(stored)
@@ -201,12 +247,24 @@ for table, rows in fixture['verify'].items():
         raise SystemExit(1)
 
 # 2. Import: insert missing rows, update rows whose bytes changed, skip the rest.
+#    Conditions owned by patch_gacha_conditions.py are never updated (their
+#    permanent form legitimately differs from the official fixture).
 for table, rows in fixture['rows'].items():
     desired = encode_rows(table, rows)
     con = open_table(table)
     inserted = updated = skipped = 0
+    guard_hits = 0
     for rid, data in desired.items():
         current = con.execute(f'SELECT data FROM {table} WHERE Id = ?', (rid,)).fetchone()
+        if table == 'Condition' and rid in owned_conditions:
+            if current is None:
+                con.execute(f'INSERT INTO {table} (Id, data) VALUES (?, ?)', (rid, data))
+                inserted += 1
+                guard_hits += 1
+            else:
+                print(f'Condition {rid}: owned by patch_gacha_conditions.py, kept')
+                skipped += 1
+            continue
         if current is None:
             con.execute(f'INSERT INTO {table} (Id, data) VALUES (?, ?)', (rid, data))
             inserted += 1
@@ -217,6 +275,11 @@ for table, rows in fixture['rows'].items():
             updated += 1
     if inserted or updated:
         con.commit()
+    if guard_hits:
+        print(
+            f'Condition: {guard_hits} owned rows were missing and inserted from the '
+            'official fixture; re-run patch_gacha_conditions.py to restore their permanent form'
+        )
     print(f'{table}: wrote {inserted + updated} rows (inserted {inserted}, updated {updated}), skipped {skipped}')
     print(f'{table} rows:', con.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0])
     con.close()

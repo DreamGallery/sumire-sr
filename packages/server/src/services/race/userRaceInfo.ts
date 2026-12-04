@@ -19,14 +19,13 @@ const CARD_COOL_TIME_INFO_MSG = 'Solis.Common.Proto.Api.RaceUserCardCoolTimeInfo
 export const RACE_STEP_INTERVAL_MS = 10_000;
 
 /**
- * Grade reached at `totalClearPanelCount`: the highest grade whose
- * `hierarchyPointFrom` is met, plus its 1-based number. Grades are authored in
- * ascending order; a `totalClearPanelCount` below the first grade still reads
- * as grade 1.
+ * Grade the player was frozen into at their first race open, plus its 1-based
+ * position in the authored ladder. A missing grade (`rankGradeId` null, or an
+ * id no longer in the ladder) still reads as grade 1.
  */
 export function raceRankGradeFor(
   config: RaceConfig,
-  totalClearPanelCount: number,
+  state: RaceState,
 ): { grade: RaceRankGrade; number: number } {
   const grades = config.rankGrades;
   if (grades.length === 0) {
@@ -35,10 +34,11 @@ export function raceRankGradeFor(
       number: 1,
     };
   }
-  let index = 0;
-  for (let i = 0; i < grades.length; i++) {
-    if (totalClearPanelCount >= grades[i].hierarchyPointFrom) index = i;
-  }
+  const index =
+    state.rankGradeId === null
+      ? -1
+      : grades.findIndex((grade) => grade.id === state.rankGradeId);
+  if (index < 0) return { grade: grades[0], number: 1 };
   return { grade: grades[index], number: index + 1 };
 }
 
@@ -218,7 +218,7 @@ export function buildUserRaceInfo(
   state: RaceState,
   options: BuildUserRaceInfoOptions,
 ): Decoded {
-  const { grade, number } = raceRankGradeFor(config, state.totalClearPanelCount);
+  const { grade, number } = raceRankGradeFor(config, state);
   const liveBonusInfos = buildRaceLiveBonusInfos(state);
   const cardCoolTimeInfos = Object.entries(state.cardCoolTimes)
     .filter(([, coolTime]) => coolTime > options.now)

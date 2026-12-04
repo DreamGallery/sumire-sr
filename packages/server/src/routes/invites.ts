@@ -12,7 +12,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../db/client.ts';
 import { accounts } from '../db/schema.ts';
 import {
@@ -24,6 +24,8 @@ import {
   revokeInvite,
 } from '../db/invites.ts';
 import { upsertPassword } from '../db/credentials.ts';
+import { clearLockout } from '../db/loginLockouts.ts';
+import { clearIpFailuresForUser } from '../services/migration.ts';
 import { generateLinkPassword, hashPassword, isValidLinkPassword } from '../auth/passwords.ts';
 import { PUBLIC_URL, registrationMode } from '../config.ts';
 import { createAccountWithPlayer, seedSandboxIfNeeded } from '../services/auth.ts';
@@ -324,12 +326,27 @@ export function registerInviteRoutes(app: FastifyInstance, deps: InviteAdminDeps
     if (denied) return denied;
     const { publicUserId } = req.params as { publicUserId: string };
     const seedId = publicUserId.trim().toUpperCase();
-    const [acct] = await db.select().from(accounts).where(eq(accounts.seedId, seedId)).limit(1);
+    const [acct] = await db
+      .select()
+      .from(accounts)
+      .where(and(eq(accounts.seedId, seedId), isNull(accounts.deletedAt)))
+      .limit(1);
     if (!acct) return reply.code(404).send({ error: 'account not found' });
-    const password = generateLinkPassword(12);
+    const body = readJsonBody(req.body) ?? {};
+    const typedPassword = body.password;
+    if (typedPassword !== undefined && !isValidLinkPassword(typedPassword)) {
+      return reply.code(400).send({ error: 'Link password must be 8-16 letters and digits.' });
+    }
+    const generated = typedPassword === undefined;
+    const password = generated ? generateLinkPassword(12) : typedPassword;
     await upsertPassword(acct.id, hashPassword(password));
-    // Only the public id is logged; the password appears once in the response.
+    await clearLockout(seedId);
+    clearIpFailuresForUser(seedId);
+    // Never log a password. Only the public id is logged; a generated password
+    // appears once in the response and an admin-typed password is never echoed.
     req.log.warn({ publicUserId: acct.seedId }, 'admin reset link password');
-    return { publicUserId: acct.seedId ?? seedId, password };
+    return generated
+      ? { publicUserId: acct.seedId ?? seedId, password, generated: true }
+      : { publicUserId: acct.seedId ?? seedId, generated: false };
   });
 }

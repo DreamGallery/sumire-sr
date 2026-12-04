@@ -55,6 +55,12 @@ export interface RaceState {
    * it never changes, so a later grade move does not re-scale the race.
    */
   difficultyNumber: number | null;
+  /**
+   * Race rank grade frozen when the player first opened the race, derived from
+   * their VENUS grade then. `null` until that first open; once set it never
+   * changes, so a later VENUS grade move does not re-assign the race grade.
+   */
+  rankGradeId: string | null;
   /** Board story episodes of this race the player has reached (1-based). */
   readStoryEpisodes: number[];
   /**
@@ -114,6 +120,7 @@ export function emptyRaceState(): RaceState {
     areaQuestHighScore: {},
     lastActivityReceiveMs: 0,
     difficultyNumber: null,
+    rankGradeId: null,
     readStoryEpisodes: [],
     playedStoryIds: [],
   };
@@ -161,6 +168,11 @@ export function normalizeRaceState(raw: Decoded | null): RaceState {
     typeof difficulty === 'number' && Number.isInteger(difficulty) && difficulty >= 1 && difficulty <= 7
       ? difficulty
       : null;
+  // States stored before the VENUS grade freeze have no rank grade yet; the
+  // next race open (or panel quest) assigns it, exactly like the difficulty.
+  const rankGradeId = raw.rankGradeId;
+  state.rankGradeId =
+    typeof rankGradeId === 'string' && rankGradeId !== '' ? rankGradeId : null;
   state.readStoryEpisodes = Array.isArray(raw.readStoryEpisodes)
     ? raw.readStoryEpisodes.map((entry: unknown) => num(entry)).filter((entry) => entry > 0)
     : [];

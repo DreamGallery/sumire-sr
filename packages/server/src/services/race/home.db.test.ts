@@ -74,15 +74,18 @@ before(async () => {
 
 after(async () => {
   try {
-    await deleteTestPlayers(
-      created.map((entry) => entry.playerId),
-      created.map((entry) => entry.accountId),
-    );
-  } catch (error) {
-    if (!isDatabaseUnreachable(error)) throw error;
+    try {
+      await deleteTestPlayers(
+        created.map((entry) => entry.playerId),
+        created.map((entry) => entry.accountId),
+      );
+    } catch (error) {
+      if (!isDatabaseUnreachable(error)) throw error;
+    }
+    resetEventRegistryForTests();
+  } finally {
+    await client.end({ timeout: 5 });
   }
-  resetEventRegistryForTests();
-  await client.end({ timeout: 5 });
 });
 
 async function newPlayer(): Promise<{ accountId: string; playerId: string }> {

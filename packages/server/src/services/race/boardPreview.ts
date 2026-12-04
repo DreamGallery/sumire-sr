@@ -46,10 +46,12 @@ export interface RaceBoardPanelRewardSource {
   RewardId: string | null;
 }
 
-/** `master_RaceQuest` row (only the name is needed for the preview). */
+/** `master_RaceQuest` row (the name and song columns shown in the preview). */
 export interface RaceBoardQuestSource {
   Id: string;
   Name: string | null;
+  MusicId?: string | null;
+  MusicChartPatternId?: string | null;
 }
 
 /** `master_RaceQuestDifficulty` row of one VENUS quest tier. */
@@ -81,6 +83,9 @@ export interface RaceBoardReward {
 export interface RaceBoardVenus {
   questId: string;
   questName: string | null;
+  /** Master `RaceQuest.MusicId` / `MusicChartPatternId` (before any override). */
+  musicId: string | null;
+  chartId: string | null;
   difficultyNumber: number;
   difficultyLevel: number | null;
   clearScore: number | null;
@@ -213,6 +218,11 @@ export function buildRaceBoardPreview(source: RaceBoardSource): RaceBoardPreview
             : {
                 questId,
                 questName: quest?.Name ?? null,
+                musicId: quest?.MusicId == null || quest.MusicId === '' ? null : String(quest.MusicId),
+                chartId:
+                  quest?.MusicChartPatternId == null || quest.MusicChartPatternId === ''
+                    ? null
+                    : String(quest.MusicChartPatternId),
                 difficultyNumber,
                 difficultyLevel:
                   difficulty?.DifficultyLevel == null ? null : Number(difficulty.DifficultyLevel),

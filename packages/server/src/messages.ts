@@ -15,6 +15,7 @@ export type MessageKey =
   | 'inviteOnlyBlocked'
   | 'invalidCredentials'
   | 'idOrPasswordIncorrect'
+  | 'accountLocked'
   | 'ownAccount'
   | 'rateLimited'
   | 'expiredToken'
@@ -27,6 +28,7 @@ const MESSAGE_KEYS: MessageKey[] = [
   'inviteOnlyBlocked',
   'invalidCredentials',
   'idOrPasswordIncorrect',
+  'accountLocked',
   'ownAccount',
   'rateLimited',
   'expiredToken',

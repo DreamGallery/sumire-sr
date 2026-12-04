@@ -5,11 +5,15 @@
 // call sites (mirrors `MarathonConfig`).
 import type { EventScheduleInput } from '../events/plugin.ts';
 
-/** One rank grade of the race ladder (ブロンズ → チャレンジャー). */
+/** One rank grade of the race ladder (チャレンジャー → ダイヤモンドⅡ). */
 export interface RaceRankGrade {
   id: string;
   name: string;
-  /** `TotalClearPanelCount` at which this grade starts. */
+  /**
+   * VENUS point floor of this grade, sent to the client in
+   * `RaceRankGradeInfo` so it can colour the rank. Display only: assignment
+   * uses the player's frozen VENUS grade, never this threshold.
+   */
   hierarchyPointFrom: number;
   topColorCode: string;
   bottomColorCode: string;
@@ -56,6 +60,14 @@ export interface RaceAreaQuestIds {
   medal: string;
 }
 
+/** Song (and chart pattern) a VENUS race quest plays. */
+export interface RaceQuestMusic {
+  /** `Music.Id`, e.g. `music-sun-005`. */
+  musicId: string;
+  /** `MusicChartPattern.Id` of that song, e.g. `chart-sun-005-001`. */
+  chartId: string;
+}
+
 export interface RaceDraft {
   /** Event id of the race definition; the race id itself. */
   raceId: string;
@@ -87,6 +99,13 @@ export interface RaceDraft {
    */
   initialRacePointAmount: number;
   rankGrades: RaceRankGrade[];
+  /**
+   * Smallest number of players each side of the Diamond cut must hold before
+   * Diamond is split into diamond2/diamond1; below it every Diamond player is
+   * diamond2. Boundary ties move up as a group, so the upper side can exceed
+   * half while the lower side shrinks below it.
+   */
+  diamondSplitMinGroupSize: number;
   activityLesson: RaceActivityLessonConfig;
   areaQuestReward: RaceAreaQuestRewardConfig;
   /** Number of real players shown next to the player on the board. */
@@ -107,6 +126,13 @@ export interface RaceDraft {
    * panel's master `RacePanelReward` row, which always stays the source.
    */
   panelRewards?: Record<string, string[]>;
+  /**
+   * VENUS quest song override, keyed by race quest id (`race-qt-...`). A value
+   * replaces the quest's master `RaceQuest.MusicId` and
+   * `MusicChartPatternId`; an absent key keeps them. The live simulation reads
+   * the quest row the master updater syncs, so a change is a tuning change.
+   */
+  questMusic?: Record<string, RaceQuestMusic>;
   /**
    * Synthetic players padded into the ranking and the board rival list so a
    * small server looks populated. They are generated on read and never stored;
@@ -153,18 +179,41 @@ export function panelRewardOverride(
 /** Compiled runtime handed to the RPC handlers. */
 export type RaceConfig = RaceDraft;
 
+export const RACE_RANK_GRADE_ID_CHALLENGER = 'race_rank_grade-challenger';
+export const RACE_RANK_GRADE_ID_DIAMOND1 = 'race_rank_grade-diamond1';
+export const RACE_RANK_GRADE_ID_DIAMOND2 = 'race_rank_grade-diamond2';
+
+/** Default minimum size of each Diamond half before it is split in two. */
+export const RACE_DEFAULT_DIAMOND_SPLIT_MIN_GROUP_SIZE = 300;
+
 /**
- * Default rank ladder. `hierarchyPointFrom` is compared against
- * `TotalClearPanelCount`, so the first grade starts at zero.
+ * Initial race rank grade of a player, by their VENUS master grade
+ * (`HierarchyGradeId`). Diamond II is the default for VENUS Diamond and BIG4;
+ * `diamondSplitGrade` moves the lower half down to diamond1 only when the group
+ * is large enough to split.
+ */
+export const RACE_RANK_GRADE_BY_HIERARCHY_GRADE: Record<string, string> = {
+  'hie-007': RACE_RANK_GRADE_ID_CHALLENGER,
+  'hie-006': 'race_rank_grade-bronze',
+  'hie-005': 'race_rank_grade-silver',
+  'hie-004': 'race_rank_grade-gold',
+  'hie-003': 'race_rank_grade-platinum',
+  'hie-002': RACE_RANK_GRADE_ID_DIAMOND2,
+  'hie-001': RACE_RANK_GRADE_ID_DIAMOND2,
+};
+
+/**
+ * Default rank ladder, lowest to highest VENUS grade. `hierarchyPointFrom` is
+ * the VENUS point floor of each grade for display; assignment does not use it.
  */
 export const RACE_RANK_GRADE_DEFAULTS: readonly RaceRankGrade[] = [
-  { id: 'race_rank_grade-bronze', name: 'ブロンズ', hierarchyPointFrom: 0, topColorCode: '#C08A5A', bottomColorCode: '#7A4E2A' },
-  { id: 'race_rank_grade-silver', name: 'シルバー', hierarchyPointFrom: 50, topColorCode: '#D8D8D8', bottomColorCode: '#8C8C8C' },
-  { id: 'race_rank_grade-gold', name: 'ゴールド', hierarchyPointFrom: 120, topColorCode: '#F4D35E', bottomColorCode: '#B8860B' },
-  { id: 'race_rank_grade-platinum', name: 'プラチナ', hierarchyPointFrom: 200, topColorCode: '#CFE8F0', bottomColorCode: '#7FA8B8' },
-  { id: 'race_rank_grade-diamond1', name: 'ダイヤモンドⅠ', hierarchyPointFrom: 300, topColorCode: '#A8E6FF', bottomColorCode: '#3A8DDE' },
-  { id: 'race_rank_grade-diamond2', name: 'ダイヤモンドⅡ', hierarchyPointFrom: 450, topColorCode: '#C9B6FF', bottomColorCode: '#6A4CDE' },
-  { id: 'race_rank_grade-challenger', name: 'チャレンジャー', hierarchyPointFrom: 600, topColorCode: '#FF9AA2', bottomColorCode: '#C2185B' },
+  { id: RACE_RANK_GRADE_ID_CHALLENGER, name: 'チャレンジャー', hierarchyPointFrom: 0, topColorCode: '#FF9AA2', bottomColorCode: '#C2185B' },
+  { id: 'race_rank_grade-bronze', name: 'ブロンズ', hierarchyPointFrom: 1000, topColorCode: '#C08A5A', bottomColorCode: '#7A4E2A' },
+  { id: 'race_rank_grade-silver', name: 'シルバー', hierarchyPointFrom: 3000, topColorCode: '#D8D8D8', bottomColorCode: '#8C8C8C' },
+  { id: 'race_rank_grade-gold', name: 'ゴールド', hierarchyPointFrom: 5400, topColorCode: '#F4D35E', bottomColorCode: '#B8860B' },
+  { id: 'race_rank_grade-platinum', name: 'プラチナ', hierarchyPointFrom: 10000, topColorCode: '#CFE8F0', bottomColorCode: '#7FA8B8' },
+  { id: RACE_RANK_GRADE_ID_DIAMOND1, name: 'ダイヤモンドⅠ', hierarchyPointFrom: 15000, topColorCode: '#A8E6FF', bottomColorCode: '#3A8DDE' },
+  { id: RACE_RANK_GRADE_ID_DIAMOND2, name: 'ダイヤモンドⅡ', hierarchyPointFrom: 15000, topColorCode: '#C9B6FF', bottomColorCode: '#6A4CDE' },
 ];
 
 export const RACE_ACTIVITY_LESSON_DEFAULTS: RaceActivityLessonConfig = {

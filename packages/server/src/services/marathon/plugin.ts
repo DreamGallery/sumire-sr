@@ -457,6 +457,28 @@ function validate(draft: MarathonDraft): ValidationIssue[] {
     });
   }
 
+  if (draft.type !== 1 && draft.type !== 2) {
+    issues.push({
+      path: 'type',
+      message:
+        'Marathon type is not set (0 = Unknown). Use "Import marathon event id" to fill it from master, or set type 1 (normal) or 2 (raid).',
+      severity: 'error',
+    });
+  }
+
+  // One assets error covers both ids; the path names whichever field is empty
+  // so the editor shows it in place.
+  const assetIdMissing = draft.assetId.trim() === '';
+  const bannerAssetIdMissing = draft.bannerAssetId.trim() === '';
+  if (assetIdMissing || bannerAssetIdMissing) {
+    issues.push({
+      path: assetIdMissing ? 'assetId' : 'bannerAssetId',
+      message:
+        'Event asset id / banner asset id are empty. "Import marathon event id" fills them when master has them; if master has none for this event, enter them by hand.',
+      severity: 'error',
+    });
+  }
+
   let parsedBoxes: Record<string, CompiledBoxDef> | undefined;
   try {
     parsedBoxes = parseBoxGachas(draft.id, draft.boxGachas);

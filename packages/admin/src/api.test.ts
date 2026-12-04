@@ -6,15 +6,18 @@ import {
   clearSessionState,
   get,
   getCsrfToken,
+  getLoginStatus,
   login,
   logout,
   onUnauthorized,
   post,
   put,
+  resetLinkPassword,
   resetPostLoginHashForTests,
   session,
   setCsrfToken,
   takePostLoginHash,
+  unlockAccount,
 } from './api.ts';
 
 function mockResponse(
@@ -192,5 +195,74 @@ describe('api client', () => {
     const { init } = lastRequest(fetchMock);
     expect(init.headers).toMatchObject({ 'Content-Type': 'application/json' });
     expect(init.body).toBe('{"draft":{"a":1}}');
+  });
+
+  describe('account endpoints', () => {
+    const accountStatus = {
+      publicUserId: 'ABC12',
+      accountExists: true,
+      hasPassword: true,
+      failureCount: 0,
+      windowStartedAt: null,
+      lockedUntil: null,
+      locked: false,
+      lastFailureAt: null,
+    };
+
+    it('normalizes the id and GETs the login status', async () => {
+      const fetchMock = stubFetch(mockResponse(accountStatus));
+
+      const res = await getLoginStatus(' abc12 ');
+
+      const { url, init } = lastRequest(fetchMock);
+      expect(url).toBe('/sumire/admin/accounts/ABC12/login-status');
+      expect(init.method).toBe('GET');
+      expect(init.body).toBeUndefined();
+      expect((init.headers as Record<string, string>)[CSRF_HEADER]).toBeUndefined();
+      expect(res).toEqual(accountStatus);
+    });
+
+    it('POSTs the unlock with the CSRF header', async () => {
+      const fetchMock = stubFetch(
+        mockResponse({ publicUserId: 'ABC12', unlocked: true, hadLock: true }),
+      );
+      setCsrfToken('csrf-123');
+
+      await unlockAccount('abc12');
+
+      const { url, init } = lastRequest(fetchMock);
+      expect(url).toBe('/sumire/admin/accounts/ABC12/unlock');
+      expect(init.method).toBe('POST');
+      expect(init.headers).toMatchObject({ [CSRF_HEADER]: 'csrf-123' });
+    });
+
+    it('resets the link password with an empty or typed body', async () => {
+      const fetchMock = stubFetch(
+        mockResponse({ publicUserId: 'ABC12', password: 'abcd1234', generated: true }),
+      );
+      setCsrfToken('csrf-123');
+
+      await resetLinkPassword('abc12');
+      const first = lastRequest(fetchMock);
+      expect(first.url).toBe('/sumire/admin/accounts/ABC12/reset-password');
+      expect(first.init.method).toBe('POST');
+      expect(first.init.body).toBe('{}');
+      expect(first.init.headers).toMatchObject({ [CSRF_HEADER]: 'csrf-123' });
+
+      await resetLinkPassword('abc12', 'abcd1234');
+      const second = lastRequest(fetchMock);
+      expect(second.url).toBe('/sumire/admin/accounts/ABC12/reset-password');
+      expect(second.init.method).toBe('POST');
+      expect(second.init.body).toBe('{"password":"abcd1234"}');
+      expect(second.init.headers).toMatchObject({ [CSRF_HEADER]: 'csrf-123' });
+    });
+
+    it('percent-encodes an id that contains a slash', async () => {
+      const fetchMock = stubFetch(mockResponse(accountStatus));
+
+      await getLoginStatus('a/b');
+
+      expect(lastRequest(fetchMock).url).toBe('/sumire/admin/accounts/A%2FB/login-status');
+    });
   });
 });

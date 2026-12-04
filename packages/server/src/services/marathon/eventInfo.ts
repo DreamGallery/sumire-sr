@@ -352,18 +352,39 @@ export function buildRaidQuestDifficultyInfo(row: RaidQuestDifficultyRow): Decod
   } as Decoded;
 }
 
+export interface RaidQuestPlayerFlags {
+  unlocked?: boolean;
+  unlockedDifficulties?: ReadonlySet<number>;
+  clearedDifficulties?: ReadonlySet<number>;
+}
+
 /**
  * `MarathonInfo.RaidQuest` for a raid (協力ライブ) marathon, or undefined when the
  * marathon has no `master_RaidQuest` row. Difficulties are sorted by
- * `DifficultyNumber`. The raid stamina fields of `MarathonInfo`
+ * `DifficultyNumber`. Player flags, when supplied, override the master unlock
+ * and clear state. The raid stamina fields of `MarathonInfo`
  * (RaidStaminaRecoveryItemId / InitialRaidStamina / RaidStaminaRecoveryMinutes /
  * RaidRequiredPointFriendDiscountRatePermil / RaidLimitHours) are set separately
  * by `buildRaidMarathonInfoFields`.
  */
-export function buildRaidQuestInfo(row: RaidQuestRow | null | undefined): Decoded | undefined {
+export function buildRaidQuestInfo(
+  row: RaidQuestRow | null | undefined,
+  flags?: RaidQuestPlayerFlags,
+): Decoded | undefined {
   if (!row) return undefined;
   const difficulties = (Array.isArray(row.Difficulties) ? row.Difficulties : [])
-    .map(buildRaidQuestDifficultyInfo)
+    .map((difficulty) => {
+      const info = buildRaidQuestDifficultyInfo(difficulty);
+      if (flags === undefined) return info;
+      const num = raidNumber(difficulty.DifficultyNumber);
+      return {
+        ...info,
+        Unlocked:
+          flags.unlockedDifficulties !== undefined ? flags.unlockedDifficulties.has(num) : raidBool(difficulty.Unlocked),
+        Cleared:
+          flags.clearedDifficulties !== undefined ? flags.clearedDifficulties.has(num) : raidBool(difficulty.Cleared),
+      } as Decoded;
+    })
     .sort((a, b) => Number(a.DifficultyNumber) - Number(b.DifficultyNumber));
   return {
     __msg: RAID_QUEST_INFO_MSG,
@@ -393,19 +414,26 @@ export function buildRaidQuestInfo(row: RaidQuestRow | null | undefined): Decode
     MoodType: raidNumber(row.MoodType),
     MaxCapacity: raidNumber(row.MaxCapacity),
     LiveBonusGroupId: raidText(row.LiveBonusGroupId),
-    Unlocked: raidBool(row.Unlocked),
+    Unlocked: flags?.unlocked ?? raidBool(row.Unlocked),
     Difficulties: difficulties,
   } as Decoded;
 }
 
-/*
- * Raid marathon placeholders. IPR master has no source for these values, so
- * they are the constants the raid marathon UI expects until real data exists.
- */
-export const INITIAL_RAID_STAMINA = 3;
-export const RAID_STAMINA_RECOVERY_MINUTES = 60;
-export const RAID_LIMIT_HOURS = 1;
-export const RAID_REQUIRED_POINT_FRIEND_DISCOUNT_RATE_PERMIL = 0;
+// Raid stamina uses the client's 1:1 scale: master_RaidQuest.RequiredRaidStamina
+// costs 50–120 and 協力キャンディ restores +10. A 200 cap supports repeated
+// attempts at the highest cost, recovered every 3 minutes. Keep all four raid
+// stamina defaults in one constant so they are easy to tune later.
+export const RAID_STAMINA_DEFAULTS = {
+  maxStamina: 200,
+  recoveryMinutes: 3,
+  limitHours: 1,
+  friendDiscountRatePermil: 0,
+} as const;
+export const INITIAL_RAID_STAMINA = RAID_STAMINA_DEFAULTS.maxStamina;
+export const RAID_STAMINA_RECOVERY_MINUTES = RAID_STAMINA_DEFAULTS.recoveryMinutes;
+export const RAID_LIMIT_HOURS = RAID_STAMINA_DEFAULTS.limitHours;
+export const RAID_REQUIRED_POINT_FRIEND_DISCOUNT_RATE_PERMIL =
+  RAID_STAMINA_DEFAULTS.friendDiscountRatePermil;
 
 /** Candidate `master_Item` id for the raid ladder point item of `marathonId`. */
 export function ladderPointItemIdCandidate(marathonId: string): string {

@@ -6,6 +6,7 @@
 // tiers) grant race points or medals scaled by the tier number.
 import { register, type RpcContext } from '../handlers.ts';
 import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
+import { db } from '../../db/client.ts';
 import { withPlayerTx } from '../../db/tx.ts';
 import { applyGrants } from '../../master/reward.ts';
 import { commonResponse } from '../activity.ts';
@@ -17,9 +18,11 @@ import { buildRaceOpponentProgressInfos } from './rivals.ts';
 import { loadRaceState, markRaceInitialLogin, recordAreaQuestTierReached, saveRaceState } from './state.ts';
 import { clearedTierCount, nearestTier, tierUnlocked } from './tiers.ts';
 import { ensureRaceDifficulty, raceDifficultyNumber } from './difficulty.ts';
+import { ensureRaceRankGrade } from './rankGrade.ts';
 import { grantInitialRacePoints, itemReward, mergeUpdated } from './updated.ts';
 import { raceConditionInvalid } from './errors.ts';
 import { loadRaceUserRaceInfo } from './userRaceInfo.ts';
+import { settleRacePayouts } from './payout.ts';
 
 const UPDATED_DATA_MSG = 'Solis.Common.Proto.Api.UpdatedData';
 const MINUTE_MS = 60 * 1000;
@@ -47,6 +50,14 @@ register(
     const window = raceWindowFor(raceId, now);
     if (window === undefined) raceConditionInvalid(`${RPC}: race ${raceId} is not open`);
     return withQuestPlayer(ctx, RPC, async (playerId) => {
+      // Pay every period that closed before this count-changing write, on the
+      // counts as they stood at the boundary. A payout failure must not reject
+      // the player's write.
+      try {
+        await settleRacePayouts(db, raceId, now);
+      } catch (error: unknown) {
+        console.error(`[race-payout] ${raceId}: settle failed:`, error);
+      }
       const payload = await withPlayerTx(playerId, async (tx) => {
         const updated = { __msg: UPDATED_DATA_MSG } as Decoded;
         const state = await loadRaceState(playerId, raceId, tx);
@@ -56,6 +67,8 @@ register(
         // A player who reached the panel without opening the race still gets
         // the difficulty frozen from their grade here (saved at the end).
         await ensureRaceDifficulty(playerId, state, config, tx);
+        // Same for the race rank grade, which also comes from the VENUS grade.
+        await ensureRaceRankGrade(playerId, state, config, tx);
 
         const areaId = config.areaIds[state.areaIndex] ?? '';
         const panel = (await getRacePanel(areaId, state.panelNumber)) as unknown as Decoded | null;

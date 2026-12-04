@@ -31,6 +31,34 @@ export interface LoginResponse {
   csrfToken: string;
 }
 
+/** `GET /accounts/:publicUserId/login-status`. */
+export interface AccountLoginStatus {
+  publicUserId: string;
+  accountExists: boolean;
+  hasPassword: boolean;
+  failureCount: number;
+  windowStartedAt: string | null;
+  lockedUntil: string | null;
+  locked: boolean;
+  lastFailureAt: string | null;
+}
+
+/** `POST /accounts/:publicUserId/unlock`. */
+export interface AccountUnlockResult {
+  publicUserId: string;
+  unlocked: true;
+  /** False when the account had no lock to clear. */
+  hadLock: boolean;
+}
+
+/**
+ * `POST /accounts/:publicUserId/reset-password`. A generated reset carries the
+ * new password exactly once; a typed reset never echoes it back.
+ */
+export type AccountPasswordReset =
+  | { publicUserId: string; password: string; generated: true }
+  | { publicUserId: string; generated: false };
+
 export interface SessionResponse {
   user: AdminSessionUser;
   csrfToken: string;
@@ -353,6 +381,10 @@ export interface LookupBrowsePage<T> {
 export interface RaceBoardVenus {
   questId: string;
   questName: string | null;
+  /** Master `RaceQuest.MusicId` of the quest, before any draft override. */
+  musicId: string | null;
+  /** Master `RaceQuest.MusicChartPatternId`, before any draft override. */
+  chartId: string | null;
   /** Difficulty tier shown for the panel (from the draft). */
   difficultyNumber: number;
   difficultyLevel: number | null;
@@ -394,4 +426,13 @@ export interface RaceBoardPreview {
   raceId: string;
   eventStoryId: string | null;
   areas: RaceBoardArea[];
+}
+
+/** One song of the VENUS quest song picker (`GET /lookup/race-songs`). */
+export interface LookupSong {
+  musicId: string;
+  /** `Music.Name`. */
+  name: string;
+  /** Distinct `MusicChartPattern.Id`s of the song, sorted. */
+  charts: string[];
 }

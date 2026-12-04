@@ -22,6 +22,7 @@
 // absolute amount is echoed in `UpdatedData`.
 import { register, type RpcContext } from '../handlers.ts';
 import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
+import { db } from '../../db/client.ts';
 import { withPlayerTx } from '../../db/tx.ts';
 import { applyRewardRefs } from '../../master/reward.ts';
 import { commonResponse } from '../activity.ts';
@@ -33,6 +34,7 @@ import { buildRaceOpponentProgressInfos } from './rivals.ts';
 import { loadRaceState, markRaceInitialLogin, saveRaceState } from './state.ts';
 import { buildRaceLiveQuestInfos } from './top.ts';
 import { panelRewardOverride } from './types.ts';
+import { settleRacePayouts } from './payout.ts';
 import { grantInitialRacePoints, mergeUpdated, pushItemAmount } from './updated.ts';
 import { raceConditionInvalid, raceResourceNotEnough } from './errors.ts';
 import { loadRaceUserRaceInfo } from './userRaceInfo.ts';
@@ -67,6 +69,14 @@ register(
     const window = raceWindowFor(raceId, now);
     if (window === undefined) raceConditionInvalid(`${RPC}: race ${raceId} is not open`);
     return withQuestPlayer(ctx, RPC, async (playerId) => {
+      // Pay every period that closed before this count-changing write, on the
+      // counts as they stood at the boundary. A payout failure must not reject
+      // the player's write.
+      try {
+        await settleRacePayouts(db, raceId, now);
+      } catch (error: unknown) {
+        console.error(`[race-payout] ${raceId}: settle failed:`, error);
+      }
       const payload = await withPlayerTx(playerId, async (tx) => {
         const updated = { __msg: UPDATED_DATA_MSG } as Decoded;
         const state = await loadRaceState(playerId, raceId, tx);

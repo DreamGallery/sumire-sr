@@ -16,6 +16,7 @@ import {
   moveBoxItem,
   newItemKey,
   normalizeOrders,
+  parseDatetimeLocal,
   removeBoxItem,
   storedNpcRosters,
   toDatetimeLocal,
@@ -23,6 +24,8 @@ import {
   type DraftBox,
 } from './draft.ts';
 import type { ValidationIssue } from './types.ts';
+
+declare const process: { env: Record<string, string | undefined> };
 
 function box(...keys: string[]): DraftBox {
   return {
@@ -233,31 +236,126 @@ describe('issue helpers', () => {
 });
 
 describe('schedule timestamp helpers', () => {
-  it('keeps seconds in datetime-local values', () => {
-    expect(toDatetimeLocal('2026-02-01T03:04:05.000Z')).toBe('2026-02-01T03:04:05');
-    expect(toDatetimeLocal('2026-02-01T03:04:05Z')).toBe('2026-02-01T03:04:05');
-    expect(toDatetimeLocal('2026-02-01T03:04Z')).toBe('2026-02-01T03:04:00');
+  function withTz<T>(tz: string, fn: () => T): T {
+    const previous = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      return fn();
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  }
+
+  it('returns empty values for missing or invalid UTC timestamps', () => {
     expect(toDatetimeLocal(undefined)).toBe('');
+    expect(toDatetimeLocal('')).toBe('');
     expect(toDatetimeLocal('not a date')).toBe('');
   });
 
-  it('turns datetime-local values back into UTC ISO strings', () => {
-    expect(fromDatetimeLocal('2026-02-01T03:04')).toBe('2026-02-01T03:04:00.000Z');
-    expect(fromDatetimeLocal('2026-02-01T03:04:05')).toBe('2026-02-01T03:04:05.000Z');
-    expect(fromDatetimeLocal('')).toBeNull();
+  it('keeps UTC conversions exact with optional input seconds', () => {
+    withTz('UTC', () => {
+      expect(toDatetimeLocal('2026-02-01T03:04:05.000Z')).toBe('2026-02-01T03:04:05');
+      expect(toDatetimeLocal('2026-02-01T03:04:05Z')).toBe('2026-02-01T03:04:05');
+      expect(toDatetimeLocal('2026-02-01T03:04Z')).toBe('2026-02-01T03:04:00');
+      expect(fromDatetimeLocal('2026-02-01T03:04')).toBe('2026-02-01T03:04:00.000Z');
+      expect(fromDatetimeLocal('2026-02-01T03:04:05')).toBe('2026-02-01T03:04:05.000Z');
+    });
   });
 
-  it('round-trips a timestamp with non-zero seconds', () => {
-    const iso = '2026-02-01T03:04:05.000Z';
-    expect(fromDatetimeLocal(toDatetimeLocal(iso))).toBe(iso);
+  it('converts across the previous-day boundary in America/Los_Angeles', () => {
+    withTz('America/Los_Angeles', () => {
+      const iso = '2026-02-01T03:04:05.000Z';
+      expect(toDatetimeLocal(iso)).toBe('2026-01-31T19:04:05');
+      expect(fromDatetimeLocal('2026-01-31T19:04:05')).toBe(iso);
+    });
   });
 
-  it('rejects partial or malformed values', () => {
-    expect(fromDatetimeLocal('2026-02-01')).toBeNull();
-    expect(fromDatetimeLocal('2026-02-01T03')).toBeNull();
-    expect(fromDatetimeLocal('2026-02-01T03:04:')).toBeNull();
-    expect(fromDatetimeLocal('2026-02-01 03:04')).toBeNull();
-    expect(fromDatetimeLocal('not a date')).toBeNull();
+  it('converts across the same-day offset in Asia/Tokyo', () => {
+    withTz('Asia/Tokyo', () => {
+      const iso = '2026-02-01T03:04:05.000Z';
+      expect(toDatetimeLocal(iso)).toBe('2026-02-01T12:04:05');
+      expect(fromDatetimeLocal('2026-02-01T12:04:05')).toBe(iso);
+    });
+  });
+
+  it.each([
+    { tz: 'UTC', local: '2026-07-01T03:04:05' },
+    { tz: 'America/Los_Angeles', local: '2026-06-30T20:04:05' },
+    { tz: 'Asia/Tokyo', local: '2026-07-01T12:04:05' },
+  ])('round-trips a summer DST timestamp in $tz', ({ tz, local }) => {
+    withTz(tz, () => {
+      const iso = '2026-07-01T03:04:05.000Z';
+      expect(toDatetimeLocal(iso)).toBe(local);
+      expect(fromDatetimeLocal(local)).toBe(iso);
+    });
+  });
+
+  it('rejects partial, malformed, out-of-range and impossible calendar values', () => {
+    withTz('UTC', () => {
+      for (const value of [
+        '',
+        '2026-02-01',
+        '2026-02-01T03',
+        '2026-02-01T03:04:',
+        '2026-02-01 03:04',
+        'not a date',
+        '2026-00-01T00:00:00',
+        '2026-13-01T00:00:00',
+        '2026-02-00T00:00:00',
+        '2026-02-32T00:00:00',
+        '2026-02-31T00:00:00',
+        '2026-02-29T00:00:00',
+        '2026-02-01T24:00:00',
+        '2026-02-01T00:60:00',
+        '2026-02-01T00:00:60',
+      ]) {
+        expect(fromDatetimeLocal(value), value).toBeNull();
+      }
+    });
+  });
+
+  it('rejects a wall clock skipped by daylight saving instead of shifting it', () => {
+    withTz('America/Los_Angeles', () => {
+      // 02:30 does not exist on 2026-03-08: the clock jumps 02:00 -> 03:00.
+      expect(parseDatetimeLocal('2026-03-08T02:30')).toEqual({
+        ok: false,
+        reason: 'nonexistent-time',
+      });
+      expect(fromDatetimeLocal('2026-03-08T02:30')).toBeNull();
+      // The hour after the gap is a real instant, 07:00 PDT + 3.5h = 10:30Z.
+      expect(parseDatetimeLocal('2026-03-08T03:30')).toEqual({
+        ok: true,
+        iso: '2026-03-08T10:30:00.000Z',
+      });
+    });
+  });
+
+  it('reports an impossible calendar date as invalid-date, not as a missing field', () => {
+    withTz('America/Los_Angeles', () => {
+      expect(parseDatetimeLocal('2026-02-29T10:00')).toEqual({
+        ok: false,
+        reason: 'invalid-date',
+      });
+    });
+  });
+
+  it('keeps the first occurrence of an ambiguous fall-back time', () => {
+    withTz('America/Los_Angeles', () => {
+      // 01:30 happens twice on 2026-11-01; the first occurrence is PDT (UTC-7).
+      expect(parseDatetimeLocal('2026-11-01T01:30')).toEqual({
+        ok: true,
+        iso: '2026-11-01T08:30:00.000Z',
+      });
+      expect(fromDatetimeLocal('2026-11-01T01:30')).toBe('2026-11-01T08:30:00.000Z');
+    });
+  });
+
+  it('reports empty and malformed values as invalid-format', () => {
+    withTz('UTC', () => {
+      expect(parseDatetimeLocal('')).toEqual({ ok: false, reason: 'invalid-format' });
+      expect(parseDatetimeLocal('2026-02-01')).toEqual({ ok: false, reason: 'invalid-format' });
+    });
   });
 });
 

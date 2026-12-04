@@ -12,7 +12,14 @@ describe('parseHash', () => {
     expect(parseHash('#/events')).toEqual({ name: 'events' });
     expect(parseHash('#/rosters')).toEqual({ name: 'rosters' });
     expect(parseHash('#/users')).toEqual({ name: 'users' });
+    expect(parseHash('#/accounts')).toEqual({ name: 'accounts' });
     expect(parseHash('#/login')).toEqual({ name: 'login' });
+  });
+
+  it('parses an account id and decodes it', () => {
+    expect(parseHash('#/accounts/abc123')).toEqual({ name: 'account', id: 'abc123' });
+    expect(parseHash('#/accounts/a%20b')).toEqual({ name: 'account', id: 'a b' });
+    expect(parseHash('#/accounts/abc123/')).toEqual({ name: 'account', id: 'abc123' });
   });
 
   it('parses detail routes and decodes the id', () => {
@@ -41,6 +48,7 @@ describe('parseHash', () => {
     expect(parseHash('#/nope')).toEqual({ name: 'notFound', path: '/nope' });
     expect(parseHash('#/events/a/b')).toEqual({ name: 'notFound', path: '/events/a/b' });
     expect(parseHash('#/users/x')).toEqual({ name: 'notFound', path: '/users/x' });
+    expect(parseHash('#/accounts/a/b')).toEqual({ name: 'notFound', path: '/accounts/a/b' });
   });
 
   it('keeps a malformed percent escape instead of throwing', () => {

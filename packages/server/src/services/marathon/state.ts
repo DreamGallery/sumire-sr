@@ -9,6 +9,7 @@ import { db } from '../../db/client.ts';
 import { getSingleton, putSingleton } from '../playerState.ts';
 import type { MarathonConfig } from './catalog.ts';
 import type { BoxDrawState } from './box.ts';
+import { RAID_STAMINA_DEFAULTS } from './eventInfo.ts';
 
 export interface MarathonDifficultyState {
   cleared: boolean;
@@ -25,6 +26,11 @@ export interface MarathonQuestState {
 export interface MarathonState {
   stamina: number;
   staminaUpdatedTime: number;
+  /** Raid stamina is separate from normal marathon stamina. */
+  raidStamina?: number;
+  raidStaminaUpdatedTime?: number;
+  /** Raid difficulties this player has cleared, keyed by difficulty number. */
+  clearedRaidDifficulties?: Record<string, true>;
   quests: Record<string, MarathonQuestState>;
   /** Per-box draw progress. Absent in state written before box gachas shipped. */
   boxes?: Record<string, BoxDrawState>;
@@ -68,6 +74,29 @@ export function currentStamina(
   const recovered = Math.floor((now - state.staminaUpdatedTime) / intervalMs);
   const stamina = Math.min(max, state.stamina + recovered);
   const updated = stamina === max ? now : state.staminaUpdatedTime + recovered * intervalMs;
+  return { stamina, updated };
+}
+
+/**
+ * Raid stamina at `now`, using the shared raid defaults unless overridden.
+ * Missing raid state starts full. Recovery is whole intervals and never moves
+ * the clock backwards when `now` precedes the saved update time. Pure: nothing
+ * is saved here.
+ */
+export function currentRaidStamina(
+  state: Pick<MarathonState, 'raidStamina' | 'raidStaminaUpdatedTime'>,
+  now: number,
+  defaults: { maxStamina: number; recoveryMinutes: number } = RAID_STAMINA_DEFAULTS,
+): { stamina: number; updated: number } {
+  if (state.raidStamina === undefined) return { stamina: defaults.maxStamina, updated: now };
+  if (state.raidStamina >= defaults.maxStamina) return { stamina: state.raidStamina, updated: now };
+  if (!(defaults.recoveryMinutes > 0)) return { stamina: state.raidStamina, updated: now };
+  const base = state.raidStaminaUpdatedTime ?? now;
+  const elapsed = Math.max(0, now - base);
+  const intervalMs = defaults.recoveryMinutes * 60000;
+  const recovered = Math.floor(elapsed / intervalMs);
+  const stamina = Math.min(defaults.maxStamina, state.raidStamina + recovered);
+  const updated = stamina >= defaults.maxStamina ? now : base + recovered * intervalMs;
   return { stamina, updated };
 }
 

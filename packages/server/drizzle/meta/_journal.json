@@ -295,6 +295,27 @@
       "when": 1795072363605,
       "tag": "0043_race_panel_reward_key",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1795662565860,
+      "tag": "0044_marathon_raid_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1795787011926,
+      "tag": "0045_flowery_photon",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1795947112673,
+      "tag": "0046_common_corsair",
+      "breakpoints": true
     }
   ]
 }

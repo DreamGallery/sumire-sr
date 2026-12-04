@@ -420,6 +420,43 @@ test('raid quest: 0/1 numbers from the structured JSON coerce to booleans', () =
   assert.equal(difficulty?.Unlocked, false);
 });
 
+test('raid quest: player flags override unlock and clear state by difficulty number', () => {
+  const row = {
+    Id: 'marathon-raid-test-quest-raid',
+    Unlocked: true,
+    Difficulties: [
+      { DifficultyNumber: 2, Unlocked: true, Cleared: false },
+      { DifficultyNumber: 1, Unlocked: false, Cleared: true },
+    ],
+  };
+  const info = buildRaidQuestInfo(row, {
+    unlocked: false,
+    unlockedDifficulties: new Set([2]),
+    clearedDifficulties: new Set([1]),
+  });
+  assert.equal(info?.Unlocked, false);
+  const difficulties = info?.Difficulties as Array<Record<string, unknown>> | undefined;
+  assert.deepEqual(
+    difficulties?.map((difficulty) => ({
+      DifficultyNumber: difficulty.DifficultyNumber,
+      Unlocked: difficulty.Unlocked,
+      Cleared: difficulty.Cleared,
+    })),
+    [
+      { DifficultyNumber: 1, Unlocked: false, Cleared: true },
+      { DifficultyNumber: 2, Unlocked: true, Cleared: false },
+    ],
+  );
+
+  const fallback = buildRaidQuestInfo(row, { clearedDifficulties: new Set([2]) });
+  assert.equal(fallback?.Unlocked, true);
+  const fallbackDifficulties = fallback?.Difficulties as Array<Record<string, unknown>> | undefined;
+  assert.equal(fallbackDifficulties?.[0].Unlocked, false);
+  assert.equal(fallbackDifficulties?.[0].Cleared, false);
+  assert.equal(fallbackDifficulties?.[1].Unlocked, true);
+  assert.equal(fallbackDifficulties?.[1].Cleared, true);
+});
+
 const LADDER_INFO_MSG = 'Solis.Common.Proto.Api.LadderInfo';
 
 test('ladder point item candidate: date suffix of the marathon id, empty without one', () => {
@@ -506,8 +543,8 @@ test('raid marathon fields: type 2 sets LadderInfo and the raid stamina placehol
   assert.equal(fields.RaidStaminaRecoveryMinutes, RAID_STAMINA_RECOVERY_MINUTES);
   assert.equal(fields.RaidLimitHours, RAID_LIMIT_HOURS);
   assert.equal(fields.RaidRequiredPointFriendDiscountRatePermil, RAID_REQUIRED_POINT_FRIEND_DISCOUNT_RATE_PERMIL);
-  assert.equal(fields.InitialRaidStamina, 3);
-  assert.equal(fields.RaidStaminaRecoveryMinutes, 60);
+  assert.equal(fields.InitialRaidStamina, 200);
+  assert.equal(fields.RaidStaminaRecoveryMinutes, 3);
   assert.equal(fields.RaidLimitHours, 1);
   assert.equal(fields.RaidRequiredPointFriendDiscountRatePermil, 0);
 });

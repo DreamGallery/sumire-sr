@@ -10,7 +10,7 @@ import { publicUserIdOf } from '../friendLinks.ts';
 import { decodeJsonSingletonBlob, getSingleton } from '../playerState.ts';
 import { withQuestPlayer } from '../quest.ts';
 import { raceConfigFor, raceWindowFor } from './catalog.ts';
-import { raceBotEntries, type RaceBot } from './bots.ts';
+import { capRaceBots, raceBotEntries, type RaceBot } from './bots.ts';
 import { raceBotIdols } from './botIdols.ts';
 import { normalizeRaceState, raceStateField } from './state.ts';
 import type { RaceState } from './state.ts';
@@ -50,6 +50,10 @@ export interface RaceRankingEntry {
  * still lists ahead of a later one, and real players list ahead of bots at an
  * equal count. The rank number is shared by ties: it is `1 +` the number of
  * participants with a strictly greater count.
+ *
+ * The bots are clamped by `capRaceBots` against the real entries of the same
+ * race, so no bot reaches the real leader and, while the real top is close,
+ * every bot stays strictly below the 3rd (or 2nd) real player.
  */
 export async function raceRanking(
   raceId: string,
@@ -70,13 +74,15 @@ export async function raceRanking(
     entries.push({ playerId: row.playerId, state });
   }
   // Bots are appended after the real rows so the stable sort below keeps real
-  // players ahead of a bot on the same clear count.
+  // players ahead of a bot on the same clear count. Their counts are capped so
+  // they never outrank the real leader (or a close real top).
   const window = raceWindowFor(raceId, now);
   const bots = raceConfigFor(raceId)?.bots;
   if (window !== undefined && bots !== undefined && bots.enabled && Math.floor(bots.count) > 0) {
     // Only a bot-enabled race reads the master character list for idol names.
     const idols = await raceBotIdols();
-    for (const bot of raceBotEntries(raceId, bots, window, now, idols)) {
+    const realCounts = entries.map((entry) => entry.state.totalClearPanelCount);
+    for (const bot of capRaceBots(realCounts, raceBotEntries(raceId, bots, window, now, idols))) {
       const state = normalizeRaceState({});
       state.initialized = true;
       state.totalClearPanelCount = bot.clearPanelCount;
@@ -108,6 +114,54 @@ export async function racePlayerRank(
   return entries.find((entry) => entry.playerId === playerId)?.rank ?? 0;
 }
 
+/** Public display data of one ranking entry (bot or real player). */
+interface RaceUserDisplay {
+  UserId: string;
+  UserName: string;
+  ManagerLevel: number;
+  EmblemId: string;
+}
+
+/**
+ * Display data for each entry: a bot renders from its own data, a real player
+ * from the `players` row plus the `User` singleton's `EmblemId`. An entry whose
+ * player row is gone is left out of the map.
+ */
+async function raceUserDisplays(
+  entries: readonly RaceRankingEntry[],
+  exec: Executor,
+): Promise<Map<RaceRankingEntry, RaceUserDisplay>> {
+  // Only real ids reach the players table; a bot renders from its own data.
+  const realIds = entries.filter((entry) => entry.bot === undefined).map((entry) => entry.playerId);
+  const rows =
+    realIds.length === 0
+      ? []
+      : await exec.select().from(players).where(inArray(players.id, realIds));
+  const byId = new Map(rows.map((row) => [row.id, row] as const));
+  const out = new Map<RaceRankingEntry, RaceUserDisplay>();
+  for (const entry of entries) {
+    if (entry.bot !== undefined) {
+      out.set(entry, {
+        UserId: entry.bot.userId,
+        UserName: entry.bot.name,
+        ManagerLevel: entry.bot.managerLevel,
+        EmblemId: '',
+      });
+      continue;
+    }
+    const row = byId.get(entry.playerId);
+    if (!row) continue;
+    const user = await getSingleton(entry.playerId, 'User', exec);
+    out.set(entry, {
+      UserId: publicUserIdOf(row),
+      UserName: row.name,
+      ManagerLevel: row.level,
+      EmblemId: s(user?.EmblemId),
+    });
+  }
+  return out;
+}
+
 /** `RaceRankingInfo` rows for the leading entries of `entries`. */
 export async function buildRaceRankingInfos(
   entries: readonly RaceRankingEntry[],
@@ -115,39 +169,56 @@ export async function buildRaceRankingInfos(
 ): Promise<Decoded[]> {
   const displayed = entries.slice(0, RACE_RANKING_DISPLAY_NUM);
   if (displayed.length === 0) return [];
-  // Only real ids reach the players table; a bot renders from its own data.
-  const realIds = displayed.filter((entry) => entry.bot === undefined).map((entry) => entry.playerId);
-  const rows =
-    realIds.length === 0
-      ? []
-      : await exec.select().from(players).where(inArray(players.id, realIds));
-  const byId = new Map(rows.map((row) => [row.id, row] as const));
+  const displays = await raceUserDisplays(displayed, exec);
   const out: Decoded[] = [];
   for (const entry of displayed) {
-    if (entry.bot !== undefined) {
-      out.push({
-        __msg: RANKING_INFO_MSG,
-        UserId: entry.bot.userId,
-        Name: entry.bot.name,
-        ManagerLevel: entry.bot.managerLevel,
-        ClearPanelCount: entry.state.totalClearPanelCount,
-        Rank: entry.rank,
-        EmblemId: '',
-      } as Decoded);
-      continue;
-    }
-    const row = byId.get(entry.playerId);
-    if (!row) continue;
-    const user = await getSingleton(entry.playerId, 'User', exec);
+    const display = displays.get(entry);
+    if (display === undefined) continue;
     out.push({
       __msg: RANKING_INFO_MSG,
-      UserId: publicUserIdOf(row),
-      Name: row.name,
-      ManagerLevel: row.level,
+      UserId: display.UserId,
+      Name: display.UserName,
+      ManagerLevel: display.ManagerLevel,
       ClearPanelCount: entry.state.totalClearPanelCount,
       Rank: entry.rank,
-      EmblemId: s(user?.EmblemId),
+      EmblemId: display.EmblemId,
     } as Decoded);
+  }
+  return out;
+}
+
+/** One row of the daily result's top-user list. */
+export interface RaceTopUser {
+  UserId: string;
+  UserName: string;
+  Score: number;
+  EmblemId: string;
+  Rank: number;
+}
+
+/**
+ * The leading `limit` entries with the same name and emblem `Race:Ranking`
+ * shows, as plain data for the daily result stored on the payout marker.
+ */
+export async function raceTopUsers(
+  entries: readonly RaceRankingEntry[],
+  limit = 3,
+  exec: Executor = db,
+): Promise<RaceTopUser[]> {
+  const displayed = entries.slice(0, limit);
+  if (displayed.length === 0) return [];
+  const displays = await raceUserDisplays(displayed, exec);
+  const out: RaceTopUser[] = [];
+  for (const entry of displayed) {
+    const display = displays.get(entry);
+    if (display === undefined) continue;
+    out.push({
+      UserId: display.UserId,
+      UserName: display.UserName,
+      Score: entry.state.totalClearPanelCount,
+      EmblemId: display.EmblemId,
+      Rank: entry.rank,
+    });
   }
   return out;
 }

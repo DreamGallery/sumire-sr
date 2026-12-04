@@ -34,6 +34,9 @@ export const MissionType = {
   ReliabilityAchievement: 49,
   MarathonQuestClearCount: 1201,
   MarathonQuestClearDifficulty: 1202,
+  MarathonRaidClearCount: 1203,
+  MarathonRaidHostCount: 1204,
+  MarathonRaidJoinCount: 1205,
 } as const;
 
 /** Solis `AdvanceUserMissions`: adds `amount` to matching active missions. */

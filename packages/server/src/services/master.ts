@@ -5,6 +5,7 @@ import { register } from './handlers.ts';
 import { config, DATA_DIR } from '../config.ts';
 import { isSandbox } from '../profile.ts';
 import { loadTitleVariants, titleMasterVersion, titleRotation } from '../profiles/sandbox/titleBackground.ts';
+import { loadMasterOverlay, masterOverlayVersion } from './masterOverlay.ts';
 import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 
 export const MASTER_BLOBS_DIR = path.join(DATA_DIR, 'phaseA2', 'blobs');
@@ -93,6 +94,26 @@ register(
         DownloadUrl: `${config.publicBaseUrl}/master/${p.type}/${fileName}`,
       };
     });
+    // Published master overrides (the race boards today) are served as patched
+    // copies of the master partitions. Applies in every profile; with no built
+    // overlay the packs and version above stay untouched.
+    const overlay = loadMasterOverlay();
+    const advertised: string[] = [];
+    if (overlay) {
+      const byType = new Map(overlay.packs.map((pack) => [pack.type, pack]));
+      for (const pack of packs) {
+        const patched = byType.get(pack.Type);
+        if (!patched) continue;
+        pack.FileName = patched.fileName;
+        pack.FileSize = patched.fileSize;
+        pack.DownloadUrl = `${config.publicBaseUrl}/master/${pack.Type}/${patched.fileName}`;
+        advertised.push(pack.Type);
+      }
+    }
+    if (advertised.length > 0) {
+      ctx.fastifyReq.log.info({ partitions: advertised }, 'master overlay: advertising');
+    }
+    const overlayVersion = overlay ? masterOverlayVersion(baseVersion, overlay) : baseVersion;
     // Opt-in probe: one partition the client has no protobuf type for. Flag off
     // means the response above is untouched, byte for byte.
     const probe = loadRaidQuestProbe();
@@ -114,9 +135,9 @@ register(
       __msg: 'Solis.Common.Proto.Api.MasterGetResponse',
       MasterTag: {
         __msg: 'Solis.Common.Proto.Transaction.MasterTag',
-        // The probe changes the version so the client cannot keep a cached
-        // master that lacks the extra pack.
-        Version: probe ? raidQuestProbeVersion(baseVersion) : baseVersion,
+        // The probe and the master overlay change the version so the client
+        // cannot keep a cached master that lacks the extra/patched packs.
+        Version: probe ? raidQuestProbeVersion(overlayVersion) : overlayVersion,
         MasterTagPacks: packs,
       },
     } as Decoded;

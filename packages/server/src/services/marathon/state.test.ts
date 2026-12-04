@@ -3,7 +3,12 @@
 //   node --test src/services/marathon/state.test.ts
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ALREADY_MAX_STAMINA_MESSAGE, applyStaminaItems, currentStamina } from './state.ts';
+import {
+  ALREADY_MAX_STAMINA_MESSAGE,
+  applyStaminaItems,
+  currentRaidStamina,
+  currentStamina,
+} from './state.ts';
 
 const MINUTE_MS = 60 * 1000;
 const config = { initialStamina: 10, staminaRecoveryMinutes: 5 };
@@ -71,6 +76,46 @@ test('applyStaminaItems: above max throws already maximum stamina', () => {
 test('currentStamina: stamina above max is kept and does not recover', () => {
   const state = { stamina: 13, staminaUpdatedTime: BASE };
   assert.deepEqual(currentStamina(state, config, BASE + 10 * INTERVAL_MS), { stamina: 13, updated: BASE + 10 * INTERVAL_MS });
+});
+
+test('currentRaidStamina: missing state starts full with the shared defaults', () => {
+  assert.deepEqual(currentRaidStamina({}, BASE), { stamina: 200, updated: BASE });
+});
+
+test('currentRaidStamina: whole intervals recover and the partial interval is retained', () => {
+  const defaults = { maxStamina: 10, recoveryMinutes: 5 };
+  const state = { raidStamina: 4, raidStaminaUpdatedTime: BASE };
+  const now = BASE + 2 * INTERVAL_MS + INTERVAL_MS / 2;
+  assert.deepEqual(currentRaidStamina(state, now, defaults), {
+    stamina: 6,
+    updated: BASE + 2 * INTERVAL_MS,
+  });
+});
+
+test('currentRaidStamina: recovery caps at max and resets the base time to now', () => {
+  const defaults = { maxStamina: 10, recoveryMinutes: 5 };
+  const state = { raidStamina: 7, raidStaminaUpdatedTime: BASE };
+  const now = BASE + 100 * INTERVAL_MS;
+  assert.deepEqual(currentRaidStamina(state, now, defaults), { stamina: 10, updated: now });
+  assert.deepEqual(currentRaidStamina({ raidStamina: 12 }, now, defaults), { stamina: 12, updated: now });
+});
+
+test('currentRaidStamina: missing update time uses now and negative elapsed does not reduce stamina', () => {
+  const defaults = { maxStamina: 10, recoveryMinutes: 5 };
+  assert.deepEqual(currentRaidStamina({ raidStamina: 4 }, BASE, defaults), { stamina: 4, updated: BASE });
+  assert.deepEqual(
+    currentRaidStamina({ raidStamina: 4, raidStaminaUpdatedTime: BASE }, BASE - INTERVAL_MS, defaults),
+    { stamina: 4, updated: BASE },
+  );
+});
+
+test('currentRaidStamina: recovery minutes not above zero disables recovery', () => {
+  const defaults = { maxStamina: 10, recoveryMinutes: 0 };
+  const state = { raidStamina: 4, raidStaminaUpdatedTime: BASE };
+  assert.deepEqual(currentRaidStamina(state, BASE + 10 * INTERVAL_MS, defaults), {
+    stamina: 4,
+    updated: BASE + 10 * INTERVAL_MS,
+  });
 });
 
 test('applyStaminaItems: at max throws already maximum stamina', () => {

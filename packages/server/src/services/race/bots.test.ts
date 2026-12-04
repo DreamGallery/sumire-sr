@@ -4,7 +4,8 @@
 //   node --test src/services/race/bots.test.ts
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isRaceBotId, raceBotEntries, fnv1a32 } from './bots.ts';
+import { isRaceBotId, raceBotEntries, capRaceBots, fnv1a32 } from './bots.ts';
+import type { RaceBot } from './bots.ts';
 import type { RaceBotConfig } from './types.ts';
 
 const RACE_ID = 'race-26-0226';
@@ -210,4 +211,106 @@ test('manager levels stay in range and the seeded character index is stable', ()
     assert.ok(bot.displayCharacterIndex >= 0);
   }
   assert.ok(new Set(bots.map((bot) => bot.managerLevel)).size > 1);
+});
+
+// --- capRaceBots ------------------------------------------------------------
+//
+// The cap keeps the real board readable: bots may never reach the real leader,
+// and while the real top (2 or 3 players) is close every bot stays strictly
+// below it. The staircase walks the bots from the highest raw count and clamps
+// each one to a ceiling that drops by one per capped bot.
+
+/** A bot with just the fields `capRaceBots` reads. */
+function makeBot(index: number, clearPanelCount: number): RaceBot {
+  return {
+    id: `racebot:${RACE_ID}:${index}`,
+    userId: `racebot-${index}`,
+    name: `Bot ${index + 1}`,
+    managerLevel: 50,
+    displayCharacterIndex: index,
+    clearPanelCount,
+  };
+}
+
+const countsOf = (bots: readonly RaceBot[]): number[] => bots.map((bot) => bot.clearPanelCount);
+
+test('cap: no real players leaves the bots unchanged', () => {
+  const bots = [makeBot(0, 150), makeBot(1, 0), makeBot(2, 50)];
+  const out = capRaceBots([], bots);
+  assert.deepEqual(countsOf(out), [150, 0, 50]);
+  assert.deepEqual(out, bots);
+});
+
+test('cap: real players all at 0 hide every bot', () => {
+  const bots = [makeBot(0, 150), makeBot(1, 50)];
+  assert.deepEqual(capRaceBots([0, 0, 0], bots), []);
+});
+
+test('cap: the staircase clamps high bots and keeps the original order', () => {
+  const bots = [makeBot(0, 150), makeBot(1, 120), makeBot(2, 99), makeBot(3, 50)];
+  // R1 = 100 → cap 99. Sorted raw 150, 120, 99, 50 walk 99, 98, 97, 50.
+  const out = capRaceBots([100], bots);
+  assert.deepEqual(countsOf(out), [99, 98, 97, 50]);
+  // Original array order, not staircase order.
+  assert.deepEqual(
+    out.map((bot) => bot.id),
+    bots.map((bot) => bot.id),
+  );
+});
+
+test('cap: a close top three lowers the cap to R3 - 1', () => {
+  // 200 - 182 = 18 <= max(20, 30) → close.
+  const out = capRaceBots([182, 200, 190], [makeBot(0, 500)]);
+  assert.deepEqual(countsOf(out), [181]);
+});
+
+test('cap: a wide top three stays just below the leader', () => {
+  // 300 - 100 = 200 > max(20, 45) → not close.
+  const out = capRaceBots([300, 200, 100], [makeBot(0, 1000)]);
+  assert.deepEqual(countsOf(out), [299]);
+});
+
+test('cap: a gap exactly equal to the close gap counts as close', () => {
+  // R1 = 200 → closeGap = max(20, 30) = 30; the gap is exactly 30.
+  const out = capRaceBots([200, 185, 170], [makeBot(0, 500)]);
+  assert.deepEqual(countsOf(out), [169]);
+});
+
+test('cap: small boards use the 20-panel floor', () => {
+  // 50 - 31 = 19 <= 20 → close.
+  assert.deepEqual(countsOf(capRaceBots([50, 40, 31], [makeBot(0, 500)])), [30]);
+  // 50 - 29 = 21 > 20 → not close.
+  assert.deepEqual(countsOf(capRaceBots([50, 40, 29], [makeBot(0, 500)])), [49]);
+});
+
+test('cap: two real players use the R2 - 1 rule when close', () => {
+  assert.deepEqual(countsOf(capRaceBots([100, 85], [makeBot(0, 500)])), [84]);
+  assert.deepEqual(countsOf(capRaceBots([100, 50], [makeBot(0, 500)])), [99]);
+});
+
+test('cap: the staircase stops at 0 and drops the capped bots below it', () => {
+  // R1 = 2 → cap 1. Three 10-panel bots walk 1, 0, -1; the last two drop.
+  const out = capRaceBots([2], [makeBot(0, 10), makeBot(1, 10), makeBot(2, 10)]);
+  assert.deepEqual(countsOf(out), [1]);
+  assert.equal(out[0]!.id, makeBot(0, 10).id);
+});
+
+test('cap: zero-panel real players are ignored for R1..R3', () => {
+  // [0, 0, 120] → R1 = 120, only one counted player → cap 119.
+  assert.deepEqual(countsOf(capRaceBots([0, 0, 120], [makeBot(0, 500)])), [119]);
+  // The two zeros do not make the board "close" via an R3 of 0.
+  assert.deepEqual(countsOf(capRaceBots([0, 120, 0], [makeBot(0, 500)])), [119]);
+});
+
+test('cap: uncapped bots keep their raw count, including 0', () => {
+  const bots = [makeBot(0, 5), makeBot(1, 0)];
+  assert.deepEqual(countsOf(capRaceBots([100], bots)), [5, 0]);
+});
+
+test('cap: the inputs are not mutated', () => {
+  const realCounts = [120, 100, 90];
+  const bots = [makeBot(0, 500), makeBot(1, 110), makeBot(2, 20)];
+  const before = JSON.stringify({ realCounts, bots });
+  capRaceBots(realCounts, bots);
+  assert.equal(JSON.stringify({ realCounts, bots }), before);
 });

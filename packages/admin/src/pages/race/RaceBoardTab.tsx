@@ -7,13 +7,16 @@
 // Roster overrides live in `draft.npcRosterByQuest`; an empty selection removes
 // the key so the panel inherits `draft.npcRosterId`. Reward overrides live in
 // `draft.panelRewards`, keyed `<areaId>:<panelNumber>`; a panel without a key
-// grants its master `RacePanelReward`.
+// grants its master `RacePanelReward`. VENUS song overrides live in
+// `draft.questMusic`, keyed by race quest id; the picker lists the master songs
+// that have a chart, and "Master default" removes the key.
 import { useEffect, useState, type ReactNode } from 'react';
 import { get } from '../../api.ts';
 import { RewardSummary } from '../../components/ResourceBadge.tsx';
 import { draftValue, withDraftValue, type MarathonDraftShape } from '../../draft.ts';
 import type {
   LookupReward,
+  LookupSong,
   RaceBoardArea,
   RaceBoardPanel,
   RaceBoardPreview,
@@ -86,6 +89,29 @@ function panelRewardOverrides(draft: MarathonDraftShape): Record<string, string[
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     const rewards = stringsIn(value);
     if (key !== '' && rewards.length > 0) overrides[key] = rewards;
+  }
+  return overrides;
+}
+
+/** A VENUS quest song override, as stored in `draft.questMusic`. */
+interface QuestMusicOverride {
+  musicId: string;
+  chartId: string;
+}
+
+/** Song overrides keyed by race quest id; incomplete entries are dropped. */
+function questMusicOverrides(draft: MarathonDraftShape): Record<string, QuestMusicOverride> {
+  const raw = draftValue(draft, 'questMusic');
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const overrides: Record<string, QuestMusicOverride> = {};
+  for (const [questId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
+    const song = value as Record<string, unknown>;
+    const musicId = stringIn(song.musicId);
+    const chartId = stringIn(song.chartId);
+    if (questId !== '' && musicId !== '' && chartId !== '') {
+      overrides[questId] = { musicId, chartId };
+    }
   }
   return overrides;
 }
@@ -183,6 +209,7 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
   const defaultRosterId = stringIn(draftValue(draft, 'npcRosterId'));
   const overrides = rosterOverrides(draft);
   const rewardOverrides = panelRewardOverrides(draft);
+  const questMusic = questMusicOverrides(draft);
   // One batch lookup for every override reference on the board; the key keeps
   // the effect from re-running on each render's fresh array.
   const overrideRewardIds = [...new Set(Object.values(rewardOverrides).flat())];
@@ -194,6 +221,23 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
     null,
   );
   const [editing, setEditing] = useState<PanelEdit | null>(null);
+  const [songs, setSongs] = useState<LookupSong[]>([]);
+
+  // The song catalog only changes with a new master build, so load it once.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await get<LookupSong[]>('/lookup/race-songs');
+        if (!cancelled) setSongs(list);
+      } catch {
+        // Keep the master song/chart text visible without the picker.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (raceId === '') {
@@ -256,6 +300,30 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
     onChange(withDraftValue(draft, 'npcRosterByQuest', next));
   };
 
+  /** Pick a song; the chart resets to that song's first chart. */
+  const setSong = (questId: string, musicId: string): void => {
+    const next = { ...questMusic };
+    if (musicId === '') {
+      delete next[questId];
+    } else {
+      const chartId = songs.find((song) => song.musicId === musicId)?.charts[0];
+      if (chartId === undefined) return;
+      next[questId] = { musicId, chartId };
+    }
+    onChange(withDraftValue(draft, 'questMusic', next));
+  };
+
+  const setChart = (questId: string, chartId: string): void => {
+    const current = questMusic[questId];
+    if (current === undefined || chartId === '') return;
+    onChange(
+      withDraftValue(draft, 'questMusic', {
+        ...questMusic,
+        [questId]: { musicId: current.musicId, chartId },
+      }),
+    );
+  };
+
   const startEdit = (areaId: string, panel: RaceBoardPanel): void => {
     const override = rewardOverrides[panelOverrideKey(areaId, panel.number)];
     setEditing({
@@ -308,6 +376,58 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
     );
   };
 
+  /** Song / chart of one VENUS panel; "Master default" clears the override. */
+  const songCell = (panel: RaceBoardPanel): ReactNode => {
+    if (panel.venus === null) return <span className="muted">—</span>;
+    const questId = panel.venus.questId;
+    const current = questMusic[questId];
+    const musicId = current?.musicId ?? '';
+    const chartId = current?.chartId ?? '';
+    const song = songs.find((entry) => entry.musicId === musicId);
+    const charts = song?.charts ?? [];
+    const knownChart = chartId === '' || charts.includes(chartId);
+    return (
+      <div className="board-contents">
+        <div className="muted">
+          master: <code>{panel.venus.musicId ?? '(none)'}</code> /{' '}
+          <code>{panel.venus.chartId ?? '(none)'}</code>
+        </div>
+        <select
+          aria-label={`Song for ${questId}`}
+          value={musicId}
+          disabled={!canEdit}
+          onChange={(event) => setSong(questId, event.target.value)}
+        >
+          <option value="">Master default</option>
+          {musicId !== '' && song === undefined ? (
+            <option value={musicId}>{musicId} (unknown song)</option>
+          ) : null}
+          {songs.map((entry) => (
+            <option key={entry.musicId} value={entry.musicId}>
+              {entry.musicId} · {entry.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label={`Chart for ${questId}`}
+          value={chartId}
+          disabled={!canEdit || musicId === ''}
+          onChange={(event) => setChart(questId, event.target.value)}
+        >
+          {chartId === '' ? <option value="">(master chart)</option> : null}
+          {chartId !== '' && !knownChart ? (
+            <option value={chartId}>{chartId} (unknown chart)</option>
+          ) : null}
+          {charts.map((id) => (
+            <option key={id} value={id}>
+              {id}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  };
+
   /** Contents of one panel; reward panels also carry their override editor. */
   const contentsCell = (area: RaceBoardArea, panel: RaceBoardPanel): ReactNode => {
     if (panel.type !== PANEL_REWARD) return panelContents(panel);
@@ -352,8 +472,9 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
     <div className="panel">
       <p className="muted">
         Master board. Each VENUS panel can override the NPC roster; an empty selection inherits
-        the race roster. Each reward panel can override its rewards; an edited panel grants the
-        drafted list instead of the master row.
+        the race roster. Each VENUS panel can also override its song and chart; "Master default"
+        inherits the master song. Each reward panel can override its rewards; an edited panel
+        grants the drafted list instead of the master row.
       </p>
       {loadError === null ? null : <p className="field-error">{loadError}</p>}
       {loadError !== null || preview !== null ? null : <p className="loading">Loading board…</p>}
@@ -377,6 +498,7 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
                     <th>Type</th>
                     <th>Cost</th>
                     <th>Contents</th>
+                    <th>VENUS song</th>
                     <th>NPC roster</th>
                   </tr>
                 </thead>
@@ -389,6 +511,7 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
                       </td>
                       <td>{panel.requiredRacePointAmount}</td>
                       <td>{contentsCell(area, panel)}</td>
+                      <td>{songCell(panel)}</td>
                       <td>{rosterCell(panel)}</td>
                     </tr>
                   ))}
@@ -399,11 +522,16 @@ export function RaceBoardTab(props: RaceBoardTabProps) {
         </>
       )}
       {preview === null ||
-      (Object.keys(overrides).length === 0 && Object.keys(rewardOverrides).length === 0) ? null : (
+      (Object.keys(overrides).length === 0 &&
+        Object.keys(rewardOverrides).length === 0 &&
+        Object.keys(questMusic).length === 0) ? null : (
         <p className="muted">
           {Object.keys(overrides).length === 0
             ? ''
             : `${Object.keys(overrides).length} per-panel roster override(s) on this board. `}
+          {Object.keys(questMusic).length === 0
+            ? ''
+            : `${Object.keys(questMusic).length} VENUS quest song override(s) on this board. `}
           {Object.keys(rewardOverrides).length === 0
             ? ''
             : `${Object.keys(rewardOverrides).length} per-panel reward override(s) on this board.`}

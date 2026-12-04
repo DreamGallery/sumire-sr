@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError, login, logout, onUnauthorized, session, takePostLoginHash } from './api.ts';
 import { ErrorBanner } from './components/ErrorBanner.tsx';
+import { AccountsPage } from './pages/AccountsPage.tsx';
 import { EventPublishPage } from './pages/EventPublishPage.tsx';
 import { EventsPage } from './pages/EventsPage.tsx';
 import { RacePlayersPage } from './pages/race/RacePlayersPage.tsx';
@@ -97,6 +98,10 @@ function routeView(route: Route, user: AdminSessionUser) {
       return <RostersPage id={route.id} user={user} />;
     case 'users':
       return <UsersPage user={user} />;
+    case 'accounts':
+      return <AccountsPage user={user} />;
+    case 'account':
+      return <AccountsPage id={route.id} user={user} />;
     case 'login':
       return <EventsPage user={user} />;
     case 'notFound':
@@ -186,6 +191,7 @@ export default function App() {
         <nav className="nav">
           <a href="#/events">Events</a>
           <a href="#/rosters">Rosters</a>
+          <a href="#/accounts">Accounts</a>
           {roleAtLeast(user.role, 'owner') ? <a href="#/users">Users</a> : null}
         </nav>
         <span className="session-user">

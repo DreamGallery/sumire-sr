@@ -258,6 +258,27 @@ let scheduleRows: EventScheduleRow[] = [];
 let revision = 0;
 /** Tail of the serialized reload queue; resolved once nothing is pending. */
 let reloadChain: Promise<void> = Promise.resolve();
+/**
+ * Tail of the serialized mutation queue (publish, rollback, delete). A mutation
+ * body runs from its definition read through the registry reload, so a
+ * `afterPersist` build never observes another mutation's committed write before
+ * the reload that advertises it.
+ */
+let mutationChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run `fn` after every previously queued mutation settled. A rejected `fn`
+ * rejects only its own caller; the chain itself is always left resolved so a
+ * failed validation cannot block the next mutation.
+ */
+function withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = mutationChain.then(fn);
+  mutationChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 /** The store the registry reads through; undefined until `initEventRegistry`. */
 function requireStore(): EventStore {
@@ -517,6 +538,23 @@ export function compiledEvents(): { id: string; kind: string; runtime: unknown }
 }
 
 /**
+ * Every enabled schedule window of compiled event `id`, ordered by start time.
+ * Unlike `eventWindowAt` this ignores `now`, so callers can replay windows that
+ * already closed (race payouts settle the finished race's aggregate end).
+ */
+export function eventWindows(kind: string, id: string): EventWindow[] {
+  if (!compiledEvent(kind, id)) return [];
+  return scheduleRows
+    .filter((row) => row.enabled && row.eventId === id)
+    .map((row) => ({
+      startTime: row.startsAt.getTime(),
+      endTime: row.endsAt.getTime(),
+      exchangeEndTime: row.exchangeEndsAt.getTime(),
+    }))
+    .sort((a, b) => a.startTime - b.startTime);
+}
+
+/**
  * The enabled schedule window of compiled event `id` covering `now`: the
  * earliest-starting row with `startsAt <= now < exchangeEndsAt`.
  */
@@ -640,8 +678,10 @@ export function blocksPublish(impact: PreviewImpact): boolean {
 /**
  * Publish a definition: validate and compile the draft, bump the version
  * through the store, then reload the registry so the change applies live.
+ *
+ * Serialized with every other mutation: see `withMutationLock`.
  */
-export async function publishEventDefinition(
+export function publishEventDefinition(
   id: string,
   opts: {
     by?: string | null;
@@ -653,7 +693,24 @@ export async function publishEventDefinition(
      */
     expectedDraftHash?: string;
   } = {},
-): Promise<{ version: number; warnings: ValidationIssue[] }> {
+): Promise<{ version: number; warnings: ValidationIssue[]; clientMasterWarning?: string }> {
+  return withMutationLock(() => publishEventDefinitionLocked(id, opts));
+}
+
+/**
+ * The body of `publishEventDefinition`, assumed to already hold the mutation
+ * lock. `rollbackEventDefinition` calls it directly so one locked mutation can
+ * reuse it without deadlocking on the lock it already owns.
+ */
+async function publishEventDefinitionLocked(
+  id: string,
+  opts: {
+    by?: string | null;
+    draft?: unknown;
+    players?: MarathonPlayerStateReader;
+    expectedDraftHash?: string;
+  } = {},
+): Promise<{ version: number; warnings: ValidationIssue[]; clientMasterWarning?: string }> {
   const activeStore = requireStore();
   const definition = await activeStore.getDefinition(id);
   if (!definition) throw new EventDefinitionNotFoundError(id);
@@ -701,8 +758,22 @@ export async function publishEventDefinition(
     if (isUniqueViolation(error)) throw new EventPublishConflictError(id);
     throw error;
   }
+  let clientMasterWarning: string | undefined;
+  if (plugin.afterPersist) {
+    try {
+      await plugin.afterPersist();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[events] ${id}: afterPersist failed: ${message}`);
+      clientMasterWarning = message;
+    }
+  }
   await reloadEventRegistry();
-  return { version, warnings: issues.filter((issue) => issue.severity === 'warning') };
+  return {
+    version,
+    warnings: issues.filter((issue) => issue.severity === 'warning'),
+    ...(clientMasterWarning !== undefined ? { clientMasterWarning } : {}),
+  };
 }
 
 /** ISO-8601 instant in UTC, e.g. `2026-01-01T00:00:00Z` (optionally with millis). */
@@ -966,7 +1037,15 @@ export async function importEventFromMaster(
  * catalog draft with the same id cannot bring it back on the next startup.
  * Player progress and rosters are deliberately untouched.
  */
-export async function deleteEvent(
+export function deleteEvent(
+  id: string,
+  opts: { by?: string | null; now?: number } = {},
+): Promise<void> {
+  return withMutationLock(() => deleteEventLocked(id, opts));
+}
+
+/** The body of `deleteEvent`, assumed to already hold the mutation lock. */
+async function deleteEventLocked(
   id: string,
   opts: { by?: string | null; now?: number } = {},
 ): Promise<void> {
@@ -987,6 +1066,15 @@ export async function deleteEvent(
     await activeStore.clearDeleted(id).catch(() => undefined);
     throw err;
   }
+  const plugin = eventPlugin(definition.kind);
+  if (plugin?.afterPersist) {
+    try {
+      await plugin.afterPersist();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[events] ${id}: afterPersist failed: ${message}`);
+    }
+  }
   await reloadEventRegistry();
   console.info('[events] deleted', id, 'by', by);
 }
@@ -999,19 +1087,24 @@ export async function deleteEvent(
  * written over the working draft, and its authored schedule replaces the
  * event's schedule rows.
  */
-export async function rollbackEventDefinition(
+export function rollbackEventDefinition(
   id: string,
   version: number,
   opts: { by?: string | null; players?: MarathonPlayerStateReader } = {},
-): Promise<{ version: number; warnings: ValidationIssue[] }> {
-  const activeStore = requireStore();
-  await requireDefinition(id);
-  const entry = (await activeStore.listHistory(id)).find((row) => row.version === version);
-  if (!entry) throw new EventVersionNotFoundError(id, version);
-  return publishEventDefinition(id, {
-    draft: entry.published,
-    by: opts.by,
-    players: opts.players,
+): Promise<{ version: number; warnings: ValidationIssue[]; clientMasterWarning?: string }> {
+  // One locked mutation: the history lookup and the republish must not let
+  // another publish run between them, and publishing again while holding the
+  // lock would deadlock, so call the unlocked body.
+  return withMutationLock(async () => {
+    const activeStore = requireStore();
+    await requireDefinition(id);
+    const entry = (await activeStore.listHistory(id)).find((row) => row.version === version);
+    if (!entry) throw new EventVersionNotFoundError(id, version);
+    return publishEventDefinitionLocked(id, {
+      draft: entry.published,
+      by: opts.by,
+      players: opts.players,
+    });
   });
 }
 
@@ -1085,4 +1178,5 @@ export function resetEventRegistryForTests(): void {
   // `revision` is deliberately monotonic: cached projections keyed on it must
   // never be mistaken for a fresh state after a reset in the same process.
   reloadChain = Promise.resolve();
+  mutationChain = Promise.resolve();
 }

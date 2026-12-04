@@ -44,6 +44,7 @@ import {
 import { getSingleton, listElements, putElements, putSingleton } from '../playerState.ts';
 import { getRacePanel, getRacePanelReward, listRacePanels, listRaceQuestDifficulties } from './master.ts';
 import { applyGrants } from '../../master/reward.ts';
+import { isSandbox } from '../../profile.ts';
 import { isRivalCharacter, raceBotIdols } from './botIdols.ts';
 import { nearestTier, tierUnlocked } from './tiers.ts';
 import { nextTallyAt } from './tally.ts';
@@ -121,15 +122,18 @@ before(async () => {
 
 after(async () => {
   try {
-    await deleteTestPlayers(
-      created.map((entry) => entry.playerId),
-      created.map((entry) => entry.accountId),
-    );
-  } catch (error) {
-    if (!isDatabaseUnreachable(error)) throw error;
+    try {
+      await deleteTestPlayers(
+        created.map((entry) => entry.playerId),
+        created.map((entry) => entry.accountId),
+      );
+    } catch (error) {
+      if (!isDatabaseUnreachable(error)) throw error;
+    }
+    resetEventRegistryForTests();
+  } finally {
+    await client.end({ timeout: 5 });
   }
-  resetEventRegistryForTests();
-  await client.end({ timeout: 5 });
 });
 
 async function newPlayer(label: string): Promise<{ accountId: string; playerId: string }> {
@@ -869,34 +873,42 @@ test('Race:Top reports 0 for a stale VENUS total while on a normal panel', async
 
 // --- per-player VENUS difficulty --------------------------------------------
 
-test('Race:Top freezes the sandbox BIG4 difficulty (tier 7) for a player with no VENUS points', async (t) => {
-  if (!ready(t)) return;
-  const { accountId, playerId } = await newPlayer('difficulty-none');
+test(
+  'Race:Top freezes the sandbox BIG4 difficulty (tier 7) for a player with no VENUS points',
+  { skip: isSandbox() ? false : 'needs the sandbox profile' },
+  async (t) => {
+    if (!ready(t)) return;
+    const { accountId, playerId } = await newPlayer('difficulty-none');
 
-  const out = await call('Race:Top', accountId, { RaceId: RACE_ID });
-  // In sandbox every player is BIG4 (hie-001), which is tier 7.
-  assert.equal(n((out.RaceInfo as Decoded).LivePanelDifficultyNumber), 7);
-  const state = await loadRaceState(playerId, RACE_ID);
-  assert.equal(state.difficultyNumber, 7, 'the first open freezes the difficulty into the state');
-});
+    const out = await call('Race:Top', accountId, { RaceId: RACE_ID });
+    // In sandbox every player is BIG4 (hie-001), which is tier 7.
+    assert.equal(n((out.RaceInfo as Decoded).LivePanelDifficultyNumber), 7);
+    const state = await loadRaceState(playerId, RACE_ID);
+    assert.equal(state.difficultyNumber, 7, 'the first open freezes the difficulty into the state');
+  },
+);
 
-test('Race:Top never re-derives a frozen difficulty', async (t) => {
-  if (!ready(t)) return;
-  const { accountId, playerId } = await newPlayer('difficulty-freeze');
+test(
+  'Race:Top never re-derives a frozen difficulty',
+  { skip: isSandbox() ? false : 'needs the sandbox profile' },
+  async (t) => {
+    if (!ready(t)) return;
+    const { accountId, playerId } = await newPlayer('difficulty-freeze');
 
-  const first = await call('Race:Top', accountId, { RaceId: RACE_ID });
-  assert.equal(n((first.RaceInfo as Decoded).LivePanelDifficultyNumber), 7);
-  assert.equal((await loadRaceState(playerId, RACE_ID)).difficultyNumber, 7);
+    const first = await call('Race:Top', accountId, { RaceId: RACE_ID });
+    assert.equal(n((first.RaceInfo as Decoded).LivePanelDifficultyNumber), 7);
+    assert.equal((await loadRaceState(playerId, RACE_ID)).difficultyNumber, 7);
 
-  // Simulate a value frozen earlier: overwrite the stored tier directly.
-  const frozen = await loadRaceState(playerId, RACE_ID);
-  frozen.difficultyNumber = 5;
-  await saveRaceState(playerId, RACE_ID, frozen);
+    // Simulate a value frozen earlier: overwrite the stored tier directly.
+    const frozen = await loadRaceState(playerId, RACE_ID);
+    frozen.difficultyNumber = 5;
+    await saveRaceState(playerId, RACE_ID, frozen);
 
-  const second = await call('Race:Top', accountId, { RaceId: RACE_ID });
-  assert.equal(n((second.RaceInfo as Decoded).LivePanelDifficultyNumber), 5);
-  assert.equal((await loadRaceState(playerId, RACE_ID)).difficultyNumber, 5);
-});
+    const second = await call('Race:Top', accountId, { RaceId: RACE_ID });
+    assert.equal(n((second.RaceInfo as Decoded).LivePanelDifficultyNumber), 5);
+    assert.equal((await loadRaceState(playerId, RACE_ID)).difficultyNumber, 5);
+  },
+);
 
 test('the VENUS panel live plays at the difficulty frozen into the state', async (t) => {
   if (!ready(t)) return;
@@ -1965,15 +1977,22 @@ async function publishBots(bots: RaceConfig['bots']): Promise<() => Promise<void
 
 /**
  * A daily pace high enough that every bot clears more panels than any player
- * this suite seeds, so the bots sit at the top of the ranking and the rival
+ * this suite seeds, so the bots sit right below the leader and lead the rival
  * list regardless of the rows the other race tests leave behind.
  */
 const BOT_PANELS_PER_DAY = 1_000_000_000;
 
+/**
+ * Above every count any other test in this suite seeds for this race (the tie
+ * tests go up to 1_300_000_049), so the bots test caller is always the board
+ * leader and the bot cap applies to the whole bot list.
+ */
+const BOTS_TEST_LEADER_COUNT = 2_000_000_000;
+
 test('bots pad the ranking, self rank and board rivals without player rows', async (t) => {
   if (!ready(t)) return;
   const { accountId, playerId } = await newPlayer('bots-on');
-  await seedState(playerId, { totalClearPanelCount: 0 });
+  await seedState(playerId, { totalClearPanelCount: BOTS_TEST_LEADER_COUNT });
   const restore = await publishBots({
     enabled: true,
     count: 5,
@@ -1984,6 +2003,11 @@ test('bots pad the ranking, self rank and board rivals without player rows', asy
   try {
     const out = await call('Race:Ranking', accountId, { RaceId: RACE_ID });
     const infos = out.RankingInfos as Decoded[];
+    // The real leader keeps rank 1: the cap keeps every bot strictly below it.
+    const leaderRow = infos[0]!;
+    assert.equal(s(leaderRow.UserId).startsWith('racebot-'), false, 'rank 1 is a real player');
+    assert.equal(n(leaderRow.Rank), 1, 'the real leader holds rank 1');
+    assert.equal(n(leaderRow.ClearPanelCount), BOTS_TEST_LEADER_COUNT);
     const botRows = infos.filter((row) => s(row.UserId).startsWith('racebot-'));
     assert.equal(botRows.length, 5, 'every bot is listed');
     // With no custom names each bot is named after a master idol.
@@ -2003,19 +2027,23 @@ test('bots pad the ranking, self rank and board rivals without player rows', asy
       assert.equal(s(row.EmblemId), '', 'bots carry no emblem');
       assert.ok(n(row.ManagerLevel) >= 20 && n(row.ManagerLevel) <= 200);
       assert.ok(n(row.ClearPanelCount) > 0, 'bots clear panels as the race runs');
+      assert.ok(
+        n(row.ClearPanelCount) < BOTS_TEST_LEADER_COUNT,
+        'a bot never reaches the real leader',
+      );
       assert.equal(
         infos.some((other) => other !== row && s(other.UserId) === s(row.UserId)),
         false,
         'bot user ids are unique',
       );
     }
-    // The caller (0 panels) ranks behind every bot, so the self rank counts them.
-    assert.equal(n(out.SelfClearPanelCount), 0);
-    const above = infos.filter((row) => n(row.ClearPanelCount) > 0).length;
-    assert.ok(botRows.every((row) => n(row.ClearPanelCount) > 0));
-    assert.equal(n(out.SelfRank), above + 1, 'self rank counts the bots ahead');
+    // The caller leads the board, so the self rank is 1 even with the bots capped
+    // right behind them.
+    assert.equal(n(out.SelfClearPanelCount), BOTS_TEST_LEADER_COUNT);
+    assert.equal(n(out.SelfRank), 1, 'the leader self rank is 1');
 
-    // The board rival list draws from the merged ranking too.
+    // The board rival list draws from the merged ranking too; the capped bots
+    // sit directly behind the leader.
     const top = await call('Race:Top', accountId, { RaceId: RACE_ID });
     const rivals = top.OpponentProgressInfos as Decoded[];
     assert.ok(rivals.length > 0);
@@ -2044,6 +2072,63 @@ test('bots pad the ranking, self rank and board rivals without player rows', asy
     assert.equal(entityRows.length, 0, 'bot ids never own race state rows');
     const botPlayerRows = await db.select().from(players).where(inArray(players.id, botIds));
     assert.equal(botPlayerRows.length, 0, 'bot ids never own player rows');
+  } finally {
+    await restore();
+  }
+});
+
+test('a close top three keeps every bot strictly below the 3rd real player', async (t) => {
+  if (!ready(t)) return;
+  // Above the first bots test's leader and every other row in the suite.
+  const leaderCount = 2_100_000_000; // ClearPanelCount is an int32 on the wire
+  const thirdCount = leaderCount - 10;
+  const first = await newPlayer('cap-top-a');
+  const second = await newPlayer('cap-top-b');
+  const third = await newPlayer('cap-top-c');
+  await seedState(first.playerId, { totalClearPanelCount: leaderCount });
+  await seedState(second.playerId, { totalClearPanelCount: leaderCount - 5 });
+  await seedState(third.playerId, { totalClearPanelCount: thirdCount });
+  const restore = await publishBots({
+    enabled: true,
+    count: 5,
+    minPanelsPerDay: BOT_PANELS_PER_DAY,
+    maxPanelsPerDay: BOT_PANELS_PER_DAY,
+    names: [],
+  });
+  try {
+    const out = await call('Race:Ranking', first.accountId, { RaceId: RACE_ID });
+    const infos = out.RankingInfos as Decoded[];
+    const names = await Promise.all(
+      [first.playerId, second.playerId, third.playerId].map((playerId) => playerName(playerId)),
+    );
+    assert.deepEqual(
+      infos.slice(0, 3).map((row) => s(row.Name)),
+      names,
+      'the three close real players hold the top 3',
+    );
+    assert.deepEqual(
+      infos.slice(0, 3).map((row) => n(row.ClearPanelCount)),
+      [leaderCount, leaderCount - 5, thirdCount],
+    );
+    // Competition ranks still follow the shared rule (no ties in this top 3).
+    assert.deepEqual(
+      infos.slice(0, 3).map((row) => n(row.Rank)),
+      [1, 2, 3],
+    );
+    const botRows = infos.filter((row) => s(row.UserId).startsWith('racebot-'));
+    assert.equal(botRows.length, 5, 'every bot still lists, just lower');
+    for (const row of botRows) {
+      assert.ok(
+        n(row.ClearPanelCount) < thirdCount,
+        'a close top three pushes every bot strictly below the 3rd player',
+      );
+    }
+    // The capped bots fill the ranks right after the three real players.
+    assert.deepEqual(
+      botRows.map((row) => n(row.Rank)),
+      [4, 5, 6, 7, 8],
+    );
+    assert.equal(n(out.SelfRank), 1, 'the leader self rank is 1');
   } finally {
     await restore();
   }

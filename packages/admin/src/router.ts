@@ -6,7 +6,8 @@
  *   #/events          #/events/:id          #/events/:id/publish
  *   #/events/:id/players                  (race live-ops)
  *   #/rosters         #/rosters/new         #/rosters/:id
- *   #/users           #/login
+ *   #/users           #/accounts            #/accounts/:publicUserId
+ *   #/login
  */
 import { useEffect, useState } from 'react';
 
@@ -19,6 +20,8 @@ export type Route =
   | { name: 'rosterNew' }
   | { name: 'roster'; id: string }
   | { name: 'users' }
+  | { name: 'accounts' }
+  | { name: 'account'; id: string }
   | { name: 'login' }
   | { name: 'notFound'; path: string };
 
@@ -40,6 +43,10 @@ export function parseHash(hash: string): Route {
   if (head === undefined) return { name: 'events' };
   if (head === 'login' && parts.length === 1) return { name: 'login' };
   if (head === 'users' && parts.length === 1) return { name: 'users' };
+  if (head === 'accounts') {
+    if (parts.length === 1) return { name: 'accounts' };
+    if (parts.length === 2) return { name: 'account', id: decode(parts[1] as string) };
+  }
   if (head === 'rosters' && parts.length === 2 && parts[1] === 'new') {
     return { name: 'rosterNew' };
   }

@@ -120,8 +120,9 @@ testWithMaster('derivation falls back to the authored defaults', () => {
   );
   assert.deepEqual(
     draft.rankGrades.map((grade) => grade.hierarchyPointFrom),
-    [0, 50, 120, 200, 300, 450, 600],
+    [0, 1000, 3000, 5400, 10000, 15000, 15000],
   );
+  assert.equal(draft.diamondSplitMinGroupSize, 300);
 });
 
 testWithMaster('missing master rows are left empty for validation to report', () => {

@@ -126,17 +126,18 @@ testWithMaster('Race:Top raceInfo carries 7 rank grades and the race items', () 
   assert.deepEqual(
     grades.map((grade) => grade.Id),
     [
+      'race_rank_grade-challenger',
       'race_rank_grade-bronze',
       'race_rank_grade-silver',
       'race_rank_grade-gold',
       'race_rank_grade-platinum',
       'race_rank_grade-diamond1',
       'race_rank_grade-diamond2',
-      'race_rank_grade-challenger',
     ],
   );
-  assert.equal(grades[0].Name, 'ブロンズ');
-  assert.equal(grades[6].HierarchyPointFrom, 600);
+  assert.equal(grades[0].Name, 'チャレンジャー');
+  assert.equal(grades[0].HierarchyPointFrom, 0);
+  assert.equal(grades[6].HierarchyPointFrom, 15000);
 });
 
 testWithMaster('live quest info lists every pt difficulty tier with clear / unlock state', () => {

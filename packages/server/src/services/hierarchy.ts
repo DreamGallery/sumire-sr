@@ -88,8 +88,7 @@ export function leaderboardGrades(grades: Grade[]): { minPoint: number; ordered:
 }
 
 /** Strongest grade below the leaderboard: point requirement only, rank ignored. */
-function highestNonLeaderboardGrade(grades: Grade[], total: number): Grade {
-  const candidates = orderedGrades(grades).filter((g) => !HIERARCHY_LEADERBOARD_GRADE_IDS.includes(gradeIdOf(g)));
+function highestNonLeaderboardGrade(candidates: readonly Grade[], total: number): Grade {
   const found = candidates.find((g) => total >= pointOf(g));
   if (!found) throw new Error(`no hierarchy detail grade matches point ${total}`);
   return found;
@@ -108,31 +107,49 @@ export function resolveHierarchyDetailGrade(grades: Grade[], point: number, rank
 }
 
 /**
+ * Build a resolver that answers `resolveHierarchyStanding` for many totals with
+ * the grade ordering computed once. Ranking a whole server means resolving one
+ * standing per player; re-sorting the master grades per row is quadratic.
+ */
+export function hierarchyStandingResolver(grades: Grade[]): (total: number, rank: number) => HierarchyStanding {
+  const { minPoint, ordered } = leaderboardGrades(grades);
+  const nonLeaderboard = orderedGrades(grades).filter(
+    (g) => !HIERARCHY_LEADERBOARD_GRADE_IDS.includes(gradeIdOf(g)),
+  );
+  return (total: number, rank: number): HierarchyStanding => {
+    if (!Number.isSafeInteger(total) || total < 0) throw new Error('hierarchy point is invalid');
+    if (total < minPoint) {
+      const grade = highestNonLeaderboardGrade(nonLeaderboard, total);
+      return { detailGradeId: grade.Id, gradeId: gradeIdOf(grade), rank: 0 };
+    }
+    if (!Number.isSafeInteger(rank) || rank <= 0) throw new Error('hierarchy leaderboard rank is invalid');
+    for (const grade of ordered) {
+      if (total < pointOf(grade)) continue;
+      const requiredRank = requiredRankOf(grade);
+      if (requiredRank > 0 && rank > requiredRank) continue;
+      return { detailGradeId: grade.Id, gradeId: gradeIdOf(grade), rank };
+    }
+    const fallback = highestNonLeaderboardGrade(nonLeaderboard, total);
+    return { detailGradeId: fallback.Id, gradeId: gradeIdOf(fallback), rank: 0 };
+  };
+}
+
+/**
  * Resolve the grade to show for a total and a computed server-wide rank.
  * Below Platinum the rank is ignored; at/above Platinum the strongest
  * leaderboard grade whose point and rank requirement fit wins, and a rank
  * beyond that window falls back to the point-only grade at rank 0.
  */
 export function resolveHierarchyStanding(grades: Grade[], total: number, rank: number): HierarchyStanding {
-  if (!Number.isSafeInteger(total) || total < 0) throw new Error('hierarchy point is invalid');
-  const { minPoint, ordered } = leaderboardGrades(grades);
-  if (total < minPoint) {
-    const grade = highestNonLeaderboardGrade(grades, total);
-    return { detailGradeId: grade.Id, gradeId: gradeIdOf(grade), rank: 0 };
-  }
-  if (!Number.isSafeInteger(rank) || rank <= 0) throw new Error('hierarchy leaderboard rank is invalid');
-  for (const grade of ordered) {
-    if (total < pointOf(grade)) continue;
-    const requiredRank = requiredRankOf(grade);
-    if (requiredRank > 0 && rank > requiredRank) continue;
-    return { detailGradeId: grade.Id, gradeId: gradeIdOf(grade), rank };
-  }
-  const fallback = highestNonLeaderboardGrade(grades, total);
-  return { detailGradeId: fallback.Id, gradeId: gradeIdOf(fallback), rank: 0 };
+  return hierarchyStandingResolver(grades)(total, rank);
 }
 
-/** Competition rank: 1 + other players at Platinum or above with more points. Ties share. */
-function leaderboardRankFor(grades: Grade[], otherTotals: readonly number[], total: number): number {
+/**
+ * Competition rank: 1 + other players at Platinum or above with more points.
+ * Ties share. Passing the player's own total is harmless: it is never strictly
+ * greater than itself.
+ */
+export function leaderboardRankFor(grades: Grade[], otherTotals: readonly number[], total: number): number {
   const { minPoint } = leaderboardGrades(grades);
   let ahead = 0;
   for (const other of otherTotals) {

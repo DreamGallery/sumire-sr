@@ -9,8 +9,17 @@ import {
   serial,
   uniqueIndex,
   index,
+  primaryKey,
 } from 'drizzle-orm/pg-core';
 import type { NpcRosterCard } from '../live/data/npcRosters.ts';
+
+export type RaidLiveCardInfo = {
+  Position: number;
+  CardId: string;
+  Level: number;
+  Rarity: number;
+  EvolutionLevel: number;
+};
 
 export const accounts = pgTable(
   'accounts',
@@ -41,6 +50,20 @@ export const accountCredentials = pgTable('account_credentials', {
   onetimeTokenHash: text('onetime_token_hash'),
   onetimeExpiresAt: timestamp('onetime_expires_at', { withTimezone: true }),
   onetimeTargetUid: text('onetime_target_uid'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
+ * Fixed-window link-password login failures. Keyed by the normalized submitted
+ * public user id (trimmed, upper-cased), NOT an account foreign key, so unknown
+ * ids lock exactly like real ones and cannot reveal whether an account exists.
+ */
+export const loginLockouts = pgTable('login_lockouts', {
+  userId: text('user_id').primaryKey(),
+  failureCount: integer('failure_count').default(0).notNull(),
+  windowStartedAt: timestamp('window_started_at', { withTimezone: true }),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -611,6 +634,72 @@ export const adminSessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
   (t) => [index('admin_sessions_user_id_idx').on(t.userId)],
+);
+
+export const marathonRaids = pgTable(
+  'marathon_raids',
+  {
+    id: text('id').primaryKey(),
+    marathonId: text('marathon_id').notNull(),
+    raidQuestId: text('raid_quest_id').notNull(),
+    difficultyNumber: integer('difficulty_number').notNull(),
+    difficultyLevel: integer('difficulty_level').notNull(),
+    liveSkipType: integer('live_skip_type').default(2).notNull(),
+    hostPlayerId: text('host_player_id')
+      .notNull()
+      .references(() => players.id, { onDelete: 'cascade' }),
+    clearScore: bigint('clear_score', { mode: 'number' }).notNull(),
+    totalScore: bigint('total_score', { mode: 'number' }).default(0).notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    cleared: boolean('cleared').default(false).notNull(),
+  },
+  (t) => [
+    index('marathon_raids_marathon_idx').on(t.marathonId, t.startedAt),
+    index('marathon_raids_host_idx').on(t.hostPlayerId, t.marathonId),
+  ],
+);
+
+export const marathonRaidParticipants = pgTable(
+  'marathon_raid_participants',
+  {
+    id: text('id').primaryKey(),
+    raidId: text('raid_id')
+      .notNull()
+      .references(() => marathonRaids.id, { onDelete: 'cascade' }),
+    playerId: text('player_id')
+      .notNull()
+      .references(() => players.id, { onDelete: 'cascade' }),
+    score: bigint('score', { mode: 'number' }).default(0).notNull(),
+    hitCount: integer('hit_count').default(0).notNull(),
+    cardInfos: jsonb('card_infos').$type<RaidLiveCardInfo[]>().default([]).notNull(),
+    rewardClaimed: boolean('reward_claimed').default(false).notNull(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    clearRewards: jsonb('clear_rewards').$type<Record<string, unknown>[]>().default([]).notNull(),
+    mvpRewards: jsonb('mvp_rewards').$type<Record<string, unknown>[]>().default([]).notNull(),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('marathon_raid_participants_raid_player_idx').on(t.raidId, t.playerId),
+    index('marathon_raid_participants_player_idx').on(t.playerId),
+  ],
+);
+
+/**
+ * Bookkeeping for the master updater's DB sync: the `(table, key)` master rows
+ * the last successful sync wrote, and how, so the next sync can restore the
+ * ones it no longer overrides. See `docs/design/master-updater.md`.
+ */
+export const masterOverrideApplied = pgTable(
+  'master_override_applied',
+  {
+    tableName: text('table_name').notNull(),
+    keyJson: text('key_json').notNull(),
+    kind: text('kind', { enum: ['set', 'insert'] }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.tableName, t.keyJson] })],
 );
 
 export * from './masterSchema.ts';

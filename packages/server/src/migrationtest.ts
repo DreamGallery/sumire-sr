@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 
 // This suite uses app.inject(), which needs a plain HTTP/1.1 instance. Force
 // the flags off before config.ts is evaluated (all app imports are dynamic).
@@ -21,11 +21,17 @@ const { endpoints } = await import('@sumire-sr/protocol/gen/endpoints.ts');
 const { decodeMessage, encodeMessage, msgRegistry, Reader, Writer } = await import('@sumire-sr/protocol/runtime/proto.ts');
 await import('@sumire-sr/protocol/gen/registry.ts');
 const { db, client } = await import('./db/client.ts');
-const { accounts, players, accountCredentials, invites } = await import('./db/schema.ts');
+const { accounts, players, accountCredentials, invites, loginLockouts, adminUsers } = await import('./db/schema.ts');
 const { createInvite, revokeInvite } = await import('./db/invites.ts');
-const { getCredentials, upsertPassword } = await import('./db/credentials.ts');
+const { getCredentials, setOnetimeToken, upsertPassword } = await import('./db/credentials.ts');
+const { clearLockout, getLockout, isLocked, LOCKOUT_DURATION_MS, LOCKOUT_WINDOW_MS } = await import('./db/loginLockouts.ts');
+const { drizzleAdminStore } = await import('./services/admin/store.drizzle.ts');
+const { hashAdminPassword } = await import('./services/admin/auth.ts');
 const { NOT_IMPLEMENTED_MESSAGE, isAppRpcError } = await import('./services/errors.ts');
 const { dispatchRpc } = await import('./services/router.ts');
+const { hasHandler } = await import('./services/handlers.ts');
+const { SANDBOX_BLOCKED_RPCS } = await import('./profiles/sandbox/blockedRpcs.ts');
+const { deleteTestPlayers } = await import('./testing/deleteTestPlayers.ts');
 const passwords = await import('./auth/passwords.ts');
 const tokens = await import('./auth/firebaseTokens.ts');
 const { mintToken } = await import('./auth/jwt.ts');
@@ -90,6 +96,8 @@ async function expectAppError(
 const app = buildServer();
 const createdAccountIds: string[] = [];
 const createdInviteIds: number[] = [];
+const lockoutUserIds = new Set<string>();
+let createdAdminId: string | undefined;
 
 async function rpcHttp(name: string, reqBytes: Buffer, token?: string, ip = '127.0.0.1') {
   const res = await app.inject({
@@ -145,7 +153,7 @@ else process.env.SUMIRE_LANG = previousLang;
 // Both an unknown user id and a wrong password answer with this exact text.
 check(
   'message(idOrPasswordIncorrect) is the unified login failure text',
-  message('idOrPasswordIncorrect') === 'ID or Password incorrect',
+  message('idOrPasswordIncorrect') === 'Incorrect information. Check your ID and link password and try again.',
 );
 
 // ---------------------------------------------------------------------------
@@ -155,15 +163,18 @@ check(
 let dbReady = true;
 try {
   await db.select().from(accountCredentials).limit(1);
+  await db.select().from(loginLockouts).limit(1);
 } catch (e: any) {
   dbReady = false;
-  console.log(`skipped DB tests: drizzle/0030_login_flow.sql is not applied (${e?.message})`);
+  console.log(`skipped DB tests: login flow migrations are not applied (${e?.message})`);
 }
 
 if (dbReady) {
   const acctIdA = randomUUID();
   const uidA = tokens.generateFirebaseUid();
   const seedIdA = 'MIG00001';
+  lockoutUserIds.add(seedIdA);
+  await clearLockout(seedIdA);
   const playerIdA = randomUUID();
   createdAccountIds.push(acctIdA);
   await db.insert(accounts).values({
@@ -250,6 +261,7 @@ if (dbReady) {
     3003,
     message('ownAccount'),
     () => migrate(seedIdA, 'password1', tokenA),
+    'continue_dialog',
   );
 
   const migrated = decodeResp(
@@ -294,6 +306,8 @@ if (dbReady) {
   // Invite-created account (NULL firebase uid) gets bound on Execute ---------
   const acctIdB = randomUUID();
   const seedIdB = 'MIG00002';
+  lockoutUserIds.add(seedIdB);
+  await clearLockout(seedIdB);
   createdAccountIds.push(acctIdB);
   await db.insert(accounts).values({
     id: acctIdB,
@@ -342,19 +356,23 @@ if (dbReady) {
   // check uses its own client ip so the failure counters stay isolated from
   // the rate-limit section below.
   const ID_OR_PASSWORD_INCORRECT = message('idOrPasswordIncorrect');
+  lockoutUserIds.add('MIG99999');
+  lockoutUserIds.add('MIG99998');
+  await clearLockout('MIG99999');
+  await clearLockout('MIG99998');
   await expectAppError(
-    'MigratePassword with an unknown user id reports 3003/continue',
+    'MigratePassword with an unknown user id reports 3003/continue_dialog',
     3003,
     ID_OR_PASSWORD_INCORRECT,
     () => migrate('MIG99999', 'password1', undefined, '203.0.113.11'),
-    'continue',
+    'continue_dialog',
   );
   await expectAppError(
-    'MigratePassword with a known user id and a wrong password reports 3003/continue',
+    'MigratePassword with a known user id and a wrong password reports 3003/continue_dialog',
     3003,
     ID_OR_PASSWORD_INCORRECT,
     () => migrate(seedIdA, 'wrongpass', undefined, '203.0.113.12'),
-    'continue',
+    'continue_dialog',
   );
 
   // Same check one layer up: the HTTP response the client actually receives
@@ -386,18 +404,20 @@ if (dbReady) {
     { unknown: clientView(unknownHttp), wrongPassword: clientView(wrongPasswordHttp) },
   );
   check(
-    'the unified failure carries "ID or Password incorrect" as x-error-message-bin',
+    'the unified failure carries the updated login failure text as x-error-message-bin',
     Buffer.from(String(wrongPasswordHttp.headers['x-error-message-bin']), 'base64').toString('utf8') ===
-      'ID or Password incorrect',
+      'Incorrect information. Check your ID and link password and try again.',
   );
   check(
     'the unified failure keeps the dialog text out of the response body',
-    !unknownHttp.body.includes('ID or Password incorrect'),
+    !unknownHttp.body.includes('Incorrect information. Check your ID and link password and try again.'),
   );
 
-  // Rate limiting ------------------------------------------------------------
+  // Persistent lockout and per-IP rate limiting -------------------------------
   const acctIdC = randomUUID();
   const seedIdC = 'MIG00003';
+  lockoutUserIds.add(seedIdC);
+  await clearLockout(seedIdC);
   createdAccountIds.push(acctIdC);
   await db.insert(accounts).values({
     id: acctIdC,
@@ -408,32 +428,445 @@ if (dbReady) {
   });
   await upsertPassword(acctIdC, passwords.hashPassword('password3'));
 
+  const adminStore = drizzleAdminStore();
+  const adminId = randomUUID();
+  const adminUsername = `mig-${adminId.replaceAll('-', '').slice(0, 20)}`;
+  createdAdminId = adminId;
+  await adminStore.create({
+    id: adminId,
+    username: adminUsername,
+    passwordHash: hashAdminPassword('migration-admin-password'),
+    role: 'owner',
+    disabled: false,
+  });
+  const adminLogin = await app.inject({
+    method: 'POST',
+    url: '/sumire/admin/login',
+    payload: { username: adminUsername, password: 'migration-admin-password' },
+  });
+  check('admin owner session logs in', adminLogin.statusCode === 200, adminLogin.body);
+  const setCookies = adminLogin.headers['set-cookie'];
+  const cookieLine = (Array.isArray(setCookies) ? setCookies : [setCookies])
+    .find((value) => typeof value === 'string' && value.startsWith('sumire_admin='));
+  assert.ok(cookieLine, 'expected an admin session cookie');
+  const adminHeaders = {
+    cookie: cookieLine.split(';')[0],
+    'x-sumire-csrf': String(adminLogin.json().csrfToken),
+  };
+  const loginStatusUrl = `/sumire/admin/accounts/${seedIdC}/login-status`;
+  const unlockUrl = `/sumire/admin/accounts/${seedIdC}/unlock`;
+  const accountLocked = message('accountLocked');
+  const rateLimited = message('rateLimited');
+
+  const unauthStatus = await app.inject({ method: 'GET', url: loginStatusUrl });
+  check('admin login-status rejects an unauthenticated request', unauthStatus.statusCode === 401);
+  const unauthUnlock = await app.inject({ method: 'POST', url: unlockUrl });
+  check('admin unlock rejects an unauthenticated request', unauthUnlock.statusCode === 401);
+
   // First wrong attempt goes over HTTP to prove the 3003 app-error headers.
   const wrongHttp = await rpcHttp(
     'Migration:MigratePassword',
     encodeReq(endpoints.Migration.MigratePassword.request, { UserId: seedIdC, Password: 'wrongpass' }),
+    undefined,
+    '203.0.113.40',
   );
   check('wrong password answers with app error code 3003 in the header', wrongHttp.headers['x-error-code'] === '3003');
-  check('wrong password answers with the continue action', wrongHttp.headers['x-error-action'] === 'continue');
+  check('wrong password answers with the continue_dialog action', wrongHttp.headers['x-error-action'] === 'continue_dialog');
   check(
     'wrong password HTTP response keeps the dialog text off the wire',
     !wrongHttp.body.includes(message('idOrPasswordIncorrect')),
   );
 
-  for (let i = 0; i < 4; i += 1) {
+  for (let i = 0; i < 3; i += 1) {
     await expectAppError(
-      `wrong password failure ${i + 2} reports 3003`,
+      `wrong password failure ${i + 2} reports the generic login failure`,
       3003,
       message('idOrPasswordIncorrect'),
-      () => migrate(seedIdC, 'wrongpass'),
+      () => migrate(seedIdC, 'wrongpass', undefined, '203.0.113.40'),
+      'continue_dialog',
     );
   }
   await expectAppError(
-    'sixth attempt is rate limited',
+    'fifth wrong password trips the persistent account lock',
     3003,
-    message('rateLimited'),
-    () => migrate(seedIdC, 'password3'),
+    accountLocked,
+    () => migrate(seedIdC, 'wrongpass', undefined, '203.0.113.40'),
+    'continue_dialog',
   );
+  const lockedRow = await getLockout(seedIdC);
+  check(
+    'fifth failure stores five failures and a future lock expiry',
+    lockedRow?.failureCount === 5 && isLocked(lockedRow, new Date()),
+  );
+  await expectAppError(
+    'fifth wrong password also trips the per-ip rate limit',
+    3003,
+    rateLimited,
+    () => migrate(seedIdC, 'password3', undefined, '203.0.113.40'),
+    'continue_dialog',
+  );
+  await expectAppError(
+    'correct password from a fresh ip is still rejected while locked',
+    3003,
+    accountLocked,
+    () => migrate(seedIdC, 'password3', undefined, '203.0.113.41'),
+    'continue_dialog',
+  );
+
+  // Expired lock: status keeps the stored values, but login is allowed again.
+  await db
+    .update(loginLockouts)
+    .set({
+      lockedUntil: new Date(Date.now() - 60_000),
+      windowStartedAt: new Date(Date.now() - LOCKOUT_WINDOW_MS - 60_000),
+    })
+    .where(eq(loginLockouts.userId, seedIdC));
+  const expiredStatus = await app.inject({
+    method: 'GET',
+    url: loginStatusUrl,
+    headers: { cookie: adminHeaders.cookie },
+  });
+  check(
+    'admin login-status reports an expired lock as unlocked with stored values',
+    expiredStatus.statusCode === 200 &&
+      expiredStatus.json().locked === false &&
+      expiredStatus.json().failureCount === 5 &&
+      typeof expiredStatus.json().lockedUntil === 'string',
+    expiredStatus.body,
+  );
+  const afterExpiry = decodeResp(
+    endpoints.Migration.MigratePassword.response,
+    await migrate(seedIdC, 'password3', undefined, '203.0.113.42'),
+  );
+  check('correct password succeeds after lock expiry', Boolean(afterExpiry.Success));
+  check('successful login clears the lockout row', (await getLockout(seedIdC)) === undefined);
+
+  // A fixed window is not extended by each failure: an old window starts over.
+  for (let i = 0; i < 4; i += 1) {
+    await expectAppError(
+      `window setup failure ${i + 1} reports the generic login failure`,
+      3003,
+      message('idOrPasswordIncorrect'),
+      () => migrate(seedIdC, 'wrongpass', undefined, '203.0.113.50'),
+      'continue_dialog',
+    );
+  }
+  const fourFailures = await getLockout(seedIdC);
+  check('four failures stay below the lock threshold', fourFailures?.failureCount === 4 && !isLocked(fourFailures, new Date()));
+  await db
+    .update(loginLockouts)
+    .set({ windowStartedAt: new Date(Date.now() - LOCKOUT_WINDOW_MS - 60_000) })
+    .where(eq(loginLockouts.userId, seedIdC));
+  const beforeWindowReset = Date.now();
+  await expectAppError(
+    'failure after the fixed window expires starts a new window',
+    3003,
+    message('idOrPasswordIncorrect'),
+    () => migrate(seedIdC, 'wrongpass', undefined, '203.0.113.51'),
+    'continue_dialog',
+  );
+  const resetWindow = await getLockout(seedIdC);
+  check(
+    'new window resets failure count to one and leaves the account unlocked',
+    resetWindow?.failureCount === 1 &&
+      resetWindow.lockedUntil === null &&
+      (resetWindow.windowStartedAt?.getTime() ?? 0) >= beforeWindowReset - 1,
+  );
+
+  for (let i = 0; i < 3; i += 1) {
+    await expectAppError(
+      `admin unlock setup failure ${i + 1} stays below the threshold`,
+      3003,
+      message('idOrPasswordIncorrect'),
+      () => migrate(seedIdC, 'wrongpass', undefined, '203.0.113.51'),
+      'continue_dialog',
+    );
+  }
+  await expectAppError(
+    'admin unlock setup reaches the fifth failure and locks',
+    3003,
+    accountLocked,
+    () => migrate(seedIdC, 'wrongpass', undefined, '203.0.113.51'),
+    'continue_dialog',
+  );
+  const lockedStatus = await app.inject({
+    method: 'GET',
+    url: loginStatusUrl.toLowerCase(),
+    headers: { cookie: adminHeaders.cookie },
+  });
+  check(
+    'admin login-status normalizes the id and reports five failures while locked',
+    lockedStatus.statusCode === 200 &&
+      lockedStatus.json().publicUserId === seedIdC &&
+      lockedStatus.json().accountExists === true &&
+      lockedStatus.json().hasPassword === true &&
+      lockedStatus.json().failureCount === 5 &&
+      lockedStatus.json().locked === true,
+    lockedStatus.body,
+  );
+  const unlocked = await app.inject({
+    method: 'POST',
+    url: unlockUrl,
+    headers: adminHeaders,
+  });
+  check(
+    'admin unlock removes the lockout row',
+    unlocked.statusCode === 200 &&
+      unlocked.json().publicUserId === seedIdC &&
+      unlocked.json().unlocked === true &&
+      unlocked.json().hadLock === true,
+    unlocked.body,
+  );
+  const unlockedStatus = await app.inject({
+    method: 'GET',
+    url: loginStatusUrl,
+    headers: { cookie: adminHeaders.cookie },
+  });
+  check(
+    'admin login-status is empty after unlock',
+    unlockedStatus.statusCode === 200 &&
+      unlockedStatus.json().failureCount === 0 &&
+      unlockedStatus.json().windowStartedAt === null &&
+      unlockedStatus.json().lockedUntil === null &&
+      unlockedStatus.json().locked === false &&
+      unlockedStatus.json().lastFailureAt === null,
+    unlockedStatus.body,
+  );
+  const afterUnlock = decodeResp(
+    endpoints.Migration.MigratePassword.response,
+    await migrate(seedIdC, 'password3', undefined, '203.0.113.51'),
+  );
+  check('correct password succeeds from the same ip after admin unlock', Boolean(afterUnlock.Success));
+
+  // Unlocking one id must not erase another id's failures from the same IP.
+  const sharedFailureIp = '203.0.113.51';
+  const otherUserId = 'MIG99996';
+  lockoutUserIds.add(otherUserId);
+  await clearLockout(otherUserId);
+  await expectAppError(
+    'shared-ip setup records one failure for the unlocked user',
+    3003,
+    message('idOrPasswordIncorrect'),
+    () => migrate(seedIdC.toLowerCase(), 'wrongpass', undefined, sharedFailureIp),
+    'continue_dialog',
+  );
+  for (let i = 0; i < 4; i += 1) {
+    await expectAppError(
+      `shared-ip other-user failure ${i + 1} reports the generic login failure`,
+      3003,
+      message('idOrPasswordIncorrect'),
+      () => migrate(otherUserId, 'password1', undefined, sharedFailureIp),
+      'continue_dialog',
+    );
+  }
+  const selectiveUnlock = await app.inject({
+    method: 'POST',
+    url: unlockUrl,
+    headers: adminHeaders,
+  });
+  check(
+    'admin unlock succeeds while another id has failures from the same ip',
+    selectiveUnlock.statusCode === 200 && selectiveUnlock.json().unlocked === true,
+    selectiveUnlock.body,
+  );
+  await expectAppError(
+    'fifth shared-ip failure for the other user still reaches its account lock',
+    3003,
+    accountLocked,
+    () => migrate(otherUserId, 'password1', undefined, sharedFailureIp),
+    'continue_dialog',
+  );
+  await expectAppError(
+    'unlocking one user leaves the other user failures counted by the ip limiter',
+    3003,
+    rateLimited,
+    () => migrate(seedIdC, 'password3', undefined, sharedFailureIp),
+    'continue_dialog',
+  );
+
+  const invalidStatus = await app.inject({
+    method: 'GET',
+    url: '/sumire/admin/accounts/not-valid/login-status',
+    headers: { cookie: adminHeaders.cookie },
+  });
+  check('admin login-status rejects an invalid user id', invalidStatus.statusCode === 400 && invalidStatus.json().error === 'invalid user id');
+  const invalidUnlock = await app.inject({
+    method: 'POST',
+    url: '/sumire/admin/accounts/not-valid/unlock',
+    headers: adminHeaders,
+  });
+  check('admin unlock rejects an invalid user id', invalidUnlock.statusCode === 400 && invalidUnlock.json().error === 'invalid user id');
+
+  // Unknown ids get the same persistent lock, with no account-existence leak.
+  const unknownLockId = 'MIG99997';
+  lockoutUserIds.add(unknownLockId);
+  await clearLockout(unknownLockId);
+  for (let i = 0; i < 4; i += 1) {
+    await expectAppError(
+      `unknown user lockout failure ${i + 1} reports the generic login failure`,
+      3003,
+      message('idOrPasswordIncorrect'),
+      () => migrate(unknownLockId, 'password1', undefined, '203.0.113.60'),
+      'continue_dialog',
+    );
+  }
+  await expectAppError(
+    'unknown user id locks after five failures',
+    3003,
+    accountLocked,
+    () => migrate(unknownLockId, 'password1', undefined, '203.0.113.60'),
+    'continue_dialog',
+  );
+  await expectAppError(
+    'unknown user id stays locked for a later attempt from a fresh ip',
+    3003,
+    accountLocked,
+    () => migrate(unknownLockId, 'password1', undefined, '203.0.113.61'),
+    'continue_dialog',
+  );
+  check('unknown user id persists a five-failure lockout row', (await getLockout(unknownLockId))?.failureCount === 5);
+
+  // Admin password reset clears lockouts and pending one-time tokens. --------
+  const acctIdD = randomUUID();
+  const seedIdD = 'MIG00004';
+  lockoutUserIds.add(seedIdD);
+  await clearLockout(seedIdD);
+  createdAccountIds.push(acctIdD);
+  await db.insert(accounts).values({
+    id: acctIdD,
+    firebaseUid: null,
+    seedId: seedIdD,
+    displayName: 'Resettable',
+    lastLoginAt: new Date(),
+  });
+  await db.insert(players).values({
+    id: randomUUID(),
+    accountId: acctIdD,
+    name: 'Resettable',
+    level: 1,
+    exp: 0,
+    gold: 0,
+    freeJewel: 0,
+    data: { publicUserId: seedIdD },
+  });
+  await upsertPassword(acctIdD, passwords.hashPassword('password4'));
+  await setOnetimeToken(
+    acctIdD,
+    passwords.sha256Hex('pending-reset-token'),
+    new Date(Date.now() + 10 * 60 * 1000),
+  );
+  for (let i = 0; i < 4; i += 1) {
+    await expectAppError(
+      `admin reset setup failure ${i + 1} stays below the threshold`,
+      3003,
+      message('idOrPasswordIncorrect'),
+      () => migrate(seedIdD, 'wrongpass', undefined, '203.0.113.70'),
+      'continue_dialog',
+    );
+  }
+  await expectAppError(
+    'admin reset setup locks the account',
+    3003,
+    accountLocked,
+    () => migrate(seedIdD, 'wrongpass', undefined, '203.0.113.70'),
+    'continue_dialog',
+  );
+  await expectAppError(
+    'admin reset setup also trips the per-ip rate limit',
+    3003,
+    rateLimited,
+    () => migrate(seedIdD, 'password4', undefined, '203.0.113.70'),
+    'continue_dialog',
+  );
+  const resetUrl = `/sumire/admin/accounts/${seedIdD}/reset-password`;
+  const invalidTypedReset = await app.inject({
+    method: 'POST',
+    url: resetUrl,
+    headers: adminHeaders,
+    payload: { password: 'short' },
+  });
+  check(
+    'admin reset rejects an invalid typed password with 400',
+    invalidTypedReset.statusCode === 400 &&
+      invalidTypedReset.json().error === 'Link password must be 8-16 letters and digits.',
+    invalidTypedReset.body,
+  );
+  check('invalid admin reset leaves the account lock intact', isLocked(await getLockout(seedIdD), new Date()));
+
+  const generatedReset = await app.inject({
+    method: 'POST',
+    url: resetUrl,
+    headers: adminHeaders,
+  });
+  const generatedResetBody = generatedReset.json();
+  check(
+    'admin generated reset returns a valid password and unlocks the account',
+    generatedReset.statusCode === 200 &&
+      generatedResetBody.publicUserId === seedIdD &&
+      generatedResetBody.generated === true &&
+      passwords.isValidLinkPassword(generatedResetBody.password) &&
+      (await getLockout(seedIdD)) === undefined,
+    generatedReset.body,
+  );
+  const afterGeneratedReset = await getCredentials(acctIdD);
+  check(
+    'admin reset clears the pending one-time token and stores the generated password',
+    !!afterGeneratedReset &&
+      passwords.verifyPassword(generatedResetBody.password, afterGeneratedReset.passwordHash) &&
+      afterGeneratedReset.onetimeTokenHash === null &&
+      afterGeneratedReset.onetimeExpiresAt === null &&
+      afterGeneratedReset.onetimeTargetUid === null,
+  );
+  const generatedLogin = decodeResp(
+    endpoints.Migration.MigratePassword.response,
+    await migrate(seedIdD, generatedResetBody.password, undefined, '203.0.113.70'),
+  );
+  check('generated admin-reset password logs in from the same ip', Boolean(generatedLogin.Success));
+  await expectAppError(
+    'old password fails after an admin generated reset',
+    3003,
+    message('idOrPasswordIncorrect'),
+    () => migrate(seedIdD, 'password4', undefined, '203.0.113.72'),
+    'continue_dialog',
+  );
+
+  const typedPassword = 'TypedPass123';
+  const typedReset = await app.inject({
+    method: 'POST',
+    url: resetUrl,
+    headers: adminHeaders,
+    payload: { password: typedPassword },
+  });
+  check(
+    'admin typed reset reports generated false and never echoes the password',
+    typedReset.statusCode === 200 &&
+      typedReset.json().publicUserId === seedIdD &&
+      typedReset.json().generated === false &&
+      !('password' in typedReset.json()) &&
+      !typedReset.body.includes(typedPassword),
+    typedReset.body,
+  );
+  const afterTypedReset = await getCredentials(acctIdD);
+  check(
+    'admin typed reset stores the typed password and drops the generated one',
+    !!afterTypedReset &&
+      passwords.verifyPassword(typedPassword, afterTypedReset.passwordHash) &&
+      !passwords.verifyPassword(generatedResetBody.password, afterTypedReset.passwordHash),
+  );
+  const typedLogin = decodeResp(
+    endpoints.Migration.MigratePassword.response,
+    await migrate(seedIdD, typedPassword, undefined, '203.0.113.74'),
+  );
+  check('admin-typed password logs in', Boolean(typedLogin.Success));
+
+  await db.update(accounts).set({ deletedAt: new Date() }).where(eq(accounts.id, acctIdD));
+  const deletedReset = await app.inject({
+    method: 'POST',
+    url: resetUrl,
+    headers: adminHeaders,
+  });
+  check('admin reset ignores a soft-deleted account', deletedReset.statusCode === 404);
+  await db.update(accounts).set({ deletedAt: null }).where(eq(accounts.id, acctIdD));
 
   // Invite pages -------------------------------------------------------------
   const createdInvite = await createInvite({ maxUses: 1 });
@@ -548,11 +981,18 @@ if (dbReady) {
   check('invite mode: guest User:Get answers', guestUserGet.statusCode === 200);
   check('invite mode: guest User:Get is blank', !guestUser.UserPublic && !guestUser.User?.Name);
 
-  const guestService = Object.keys(endpoints).find(
-    (service) => !['Auth', 'System', 'Master', 'User', 'Migration'].includes(service),
-  );
-  const guestMethod = guestService ? Object.keys((endpoints as any)[guestService])[0] : undefined;
-  const blockedName = guestService && guestMethod ? `${guestService}:${guestMethod}` : '';
+  let blockedName = '';
+  for (const service of Object.keys(endpoints)) {
+    if (['Auth', 'System', 'Master', 'User', 'Migration'].includes(service)) continue;
+    for (const method of Object.keys((endpoints as any)[service])) {
+      const name = `${service}:${method}`;
+      if (hasHandler(name) && !SANDBOX_BLOCKED_RPCS.has(name)) {
+        blockedName = name;
+        break;
+      }
+    }
+    if (blockedName) break;
+  }
   check('found a non-guest RPC for the blocking check', blockedName.length > 0);
   if (blockedName) {
     await expectAppError(
@@ -597,13 +1037,26 @@ if (dbReady) {
   check('invite mode: Auth:Create does not create an account', createdAcct === undefined);
 
   // Cleanup ------------------------------------------------------------------
-  for (const id of createdAccountIds) {
+  try {
+    await db.delete(loginLockouts).where(inArray(loginLockouts.userId, [...lockoutUserIds]));
+  } catch (e: any) {
+    console.error(`cleanup failed for login lockouts: ${e?.message}`);
+  }
+  if (createdAdminId) {
     try {
-      await db.delete(players).where(eq(players.accountId, id));
-      await db.delete(accounts).where(eq(accounts.id, id));
+      await db.delete(adminUsers).where(eq(adminUsers.id, createdAdminId));
     } catch (e: any) {
-      console.error(`cleanup failed for account ${id}: ${e?.message}`);
+      console.error(`cleanup failed for admin ${createdAdminId}: ${e?.message}`);
     }
+  }
+  try {
+    const createdPlayers = await db
+      .select({ id: players.id })
+      .from(players)
+      .where(inArray(players.accountId, createdAccountIds));
+    await deleteTestPlayers(createdPlayers.map((row) => row.id), createdAccountIds);
+  } catch (e: any) {
+    console.error(`cleanup failed for accounts ${createdAccountIds.join(',')}: ${e?.message}`);
   }
   for (const id of createdInviteIds) {
     try {

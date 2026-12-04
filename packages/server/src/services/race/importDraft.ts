@@ -5,6 +5,7 @@ import {
   RACE_ACTIVITY_LESSON_DEFAULTS,
   RACE_AREA_QUEST_REWARD_DEFAULTS,
   RACE_DEFAULT_CARD_COOL_TIME_MINUTES,
+  RACE_DEFAULT_DIAMOND_SPLIT_MIN_GROUP_SIZE,
   RACE_DEFAULT_GRADE_DIFFICULTY,
   RACE_DEFAULT_INITIAL_RACE_POINT_AMOUNT,
   RACE_DEFAULT_LIVE_PANEL_DIFFICULTY_NUMBER,
@@ -106,6 +107,7 @@ export function deriveRaceDraft(raceId: string, lookups: RaceDraftLookups): Race
     requiredCardCoolTimeRacePointAmount: RACE_DEFAULT_REQUIRED_CARD_COOL_TIME_RACE_POINT_AMOUNT,
     initialRacePointAmount: RACE_DEFAULT_INITIAL_RACE_POINT_AMOUNT,
     rankGrades: RACE_RANK_GRADE_DEFAULTS.map((grade) => ({ ...grade })),
+    diamondSplitMinGroupSize: RACE_DEFAULT_DIAMOND_SPLIT_MIN_GROUP_SIZE,
     activityLesson: { ...RACE_ACTIVITY_LESSON_DEFAULTS },
     areaQuestReward: { ...RACE_AREA_QUEST_REWARD_DEFAULTS },
     rivals: RACE_RIVAL_COUNT,
@@ -113,5 +115,7 @@ export function deriveRaceDraft(raceId: string, lookups: RaceDraftLookups): Race
     npcRosterByQuest: {},
     // Board panel rewards always import from master; an override is authored.
     panelRewards: {},
+    // VENUS quest songs always import from master; an override is authored.
+    questMusic: {},
   };
 }

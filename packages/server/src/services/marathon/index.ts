@@ -24,10 +24,12 @@ import {
   type MarathonConfig,
   type MarathonWindow,
 } from './catalog.ts';
-import { currentStamina, loadMarathonState, type MarathonState } from './state.ts';
+import { currentRaidStamina, currentStamina, loadMarathonState, type MarathonState } from './state.ts';
 import { liveBonusInfos } from './liveBonus.ts';
 import { buildBoxGachaInfo, marathonPoints } from './boxInfo.ts';
 import { buildMarathonQuestInfo } from './questInfo.ts';
+import { countPlayerRaids, LADDER_PROGRESS_INFO_MSG } from './raidStore.ts';
+import { raidQuestUnlockState } from './raidLogic.ts';
 import {
   buildEventStoryInfo,
   buildRaidMarathonInfoFields,
@@ -71,13 +73,29 @@ export function applyActiveMarathonToHomeEnter(decoded: Decoded): void {
 export function buildUserMarathonInfo(
   state: MarathonState,
   stamina: { stamina: number; updated: number },
+  raid?: {
+    stamina: { stamina: number; updated: number };
+    progressingCount: number;
+    finishedCount: number;
+  },
 ): Decoded {
-  return {
+  const info = {
     __msg: USER_MARATHON_INFO_MSG,
     CurrentStamina: stamina.stamina,
     StaminaUpdatedTime: stamina.updated,
     LiveBonusInfos: liveBonusInfos(state),
   } as Decoded;
+  if (raid) {
+    info.CurrentRaidStamina = raid.stamina.stamina;
+    info.RaidStaminaUpdatedTime = raid.stamina.updated;
+    info.LadderProgressInfo = { __msg: LADDER_PROGRESS_INFO_MSG, Steps: [] } as Decoded;
+    info.ProgressingRaidQuestCount = raid.progressingCount;
+    info.FinishedRaidQuestCount = raid.finishedCount;
+    info.NextRaidHostEnableTime = 0;
+    info.IsRaidHostEnable = true;
+    info.ReachableLadderPanelCount = 0;
+  }
+  return info;
 }
 
 function homeMarathonInfo(config: MarathonConfig, window: MarathonWindow): Decoded {
@@ -94,6 +112,9 @@ function homeMarathonInfo(config: MarathonConfig, window: MarathonWindow): Decod
     IsUnlocked: true,
     EventMissionId: config.eventMissionId,
     Type: config.type,
+    ...(config.type === MARATHON_TYPE_RAID
+      ? { IsRaidHostEnable: true, ReachableLadderPanelCount: 0 }
+      : {}),
   } as Decoded;
 }
 
@@ -142,9 +163,18 @@ register('Marathon:Top', async (ctx) => {
   // null check in MarathonTopScreenPresenter.InitializeAsync) and the raid
   // stamina fields. The four raid stamina numbers are placeholders: IPR master
   // has no source for them.
+  const questRows = await listMarathonQuests(marathonId);
+  let raidUserInfo:
+    | {
+        stamina: { stamina: number; updated: number };
+        progressingCount: number;
+        finishedCount: number;
+      }
+    | undefined;
   if (config.type === MARATHON_TYPE_RAID) {
     const raidRow = await getRaidQuestByMarathonId(marathonId);
-    const raidQuestInfo = buildRaidQuestInfo(raidRow as RaidQuestRow | null);
+    const raidFlags = raidQuestUnlockState(marathonId, raidRow as RaidQuestRow | null, state, questRows);
+    const raidQuestInfo = buildRaidQuestInfo(raidRow as RaidQuestRow | null, raidFlags);
     if (raidQuestInfo) marathonInfo.RaidQuest = raidQuestInfo;
 
     const raidItemIds = await resolveRaidMarathonItemIds(config.id);
@@ -162,13 +192,19 @@ register('Marathon:Top', async (ctx) => {
         raidStaminaRecoveryItemId: raidItemIds.raidStaminaRecoveryItemId,
       }),
     );
+
+    const raidCounts = await countPlayerRaids(player.id, marathonId, now, db);
+    raidUserInfo = {
+      stamina: currentRaidStamina(state, now),
+      progressingCount: raidCounts.progressing,
+      finishedCount: raidCounts.finished,
+    };
   }
 
   const stamina = currentStamina(state, config, now);
   const unlockEvaluator = new ConditionEvaluator(player.id, now, db);
-  const userMarathonInfo = buildUserMarathonInfo(state, stamina);
+  const userMarathonInfo = buildUserMarathonInfo(state, stamina, raidUserInfo);
 
-  const questRows = await listMarathonQuests(marathonId);
   const questInfos: Decoded[] = [];
   for (const quest of questRows) {
     // Quest unlock comes from the master condition plus the optional item gate.

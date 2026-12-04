@@ -13,10 +13,12 @@ import { compactUpdated, pushUpdated, withQuestPlayer } from '../quest.ts';
 import { getItemAmount, spendItem } from '../inventory.ts';
 import { marathonConfig, marathonWindowFor } from './catalog.ts';
 import { buildUserMarathonInfo } from './index.ts';
+import { countPlayerRaids } from './raidStore.ts';
 import { AppRpcError, ERROR_ACTION, ERROR_CODE, GRPC_STATUS } from '../errors.ts';
 import {
   ALREADY_MAX_STAMINA_MESSAGE,
   applyStaminaItems,
+  currentRaidStamina,
   currentStamina,
   loadMarathonState,
   saveMarathonState,
@@ -88,12 +90,32 @@ register(
         state.staminaUpdatedTime = next.stamina >= max ? now : cur.updated;
         await saveMarathonState(playerId, config.id, state, tx);
 
+        let raidInfo:
+          | {
+              stamina: { stamina: number; updated: number };
+              progressingCount: number;
+              finishedCount: number;
+            }
+          | undefined;
+        if (config.type === 2) {
+          const raidCounts = await countPlayerRaids(playerId, config.id, now, tx);
+          raidInfo = {
+            stamina: currentRaidStamina(state, now),
+            progressingCount: raidCounts.progressing,
+            finishedCount: raidCounts.finished,
+          };
+        }
+
         return {
           __msg: USE_RESPONSE_MSG,
-          UserMarathonInfo: buildUserMarathonInfo(state, {
-            stamina: state.stamina,
-            updated: state.staminaUpdatedTime,
-          }),
+          UserMarathonInfo: buildUserMarathonInfo(
+            state,
+            {
+              stamina: state.stamina,
+              updated: state.staminaUpdatedTime,
+            },
+            raidInfo,
+          ),
           CommonResponse: commonResponse(compactUpdated(updated)),
         } as Decoded;
       });

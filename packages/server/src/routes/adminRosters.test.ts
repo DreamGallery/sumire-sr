@@ -330,6 +330,8 @@ test('PUT saves when the quest id is not master data and one event stage uses th
           id: 'marathon-single-stage',
           name: 'Single stage event',
           type: 1,
+          assetId: 'event-marathon-roster-usage',
+          bannerAssetId: 'img_banner_l_event-marathon-roster-usage',
           boxGachas: {},
           npcRosters: { 'quest-event-only': ROSTER_ID },
         },

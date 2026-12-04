@@ -7,7 +7,14 @@
  * - a 401 clears the in-memory session state, notifies subscribers and sends
  *   the user to the login route, then throws `ApiError`.
  */
-import type { LoginResponse, SessionResponse } from './types.ts';
+import { normalizePublicUserId } from './accounts.ts';
+import type {
+  AccountLoginStatus,
+  AccountPasswordReset,
+  AccountUnlockResult,
+  LoginResponse,
+  SessionResponse,
+} from './types.ts';
 
 export const API_BASE = '/sumire/admin';
 export const CSRF_HEADER = 'X-Sumire-CSRF';
@@ -158,4 +165,33 @@ export async function logout(): Promise<void> {
   } finally {
     csrfToken = null;
   }
+}
+
+/** Path for one player account; the id is normalized and URL-encoded here. */
+function accountPath(publicUserId: string, suffix: string): string {
+  return `/accounts/${encodeURIComponent(normalizePublicUserId(publicUserId))}${suffix}`;
+}
+
+/** Link-login status of a player account (any admin role). */
+export function getLoginStatus(publicUserId: string): Promise<AccountLoginStatus> {
+  return get<AccountLoginStatus>(accountPath(publicUserId, '/login-status'));
+}
+
+/** Clear a link-login lockout (owner only). */
+export function unlockAccount(publicUserId: string): Promise<AccountUnlockResult> {
+  return post<AccountUnlockResult>(accountPath(publicUserId, '/unlock'));
+}
+
+/**
+ * Reset the link password of a player account (owner only). Without `password`
+ * the server generates one and returns it in the response.
+ */
+export function resetLinkPassword(
+  publicUserId: string,
+  password?: string,
+): Promise<AccountPasswordReset> {
+  return post<AccountPasswordReset>(
+    accountPath(publicUserId, '/reset-password'),
+    password === undefined ? {} : { password },
+  );
 }

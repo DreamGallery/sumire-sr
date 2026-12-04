@@ -15,6 +15,7 @@ import { countRacePanels, listRaceQuestDifficulties, managerLevelUnlockCondition
 import { buildRaceOpponentProgressInfos } from './rivals.ts';
 import { loadRaceState, markRaceInitialLogin, saveRaceState } from './state.ts';
 import { ensureRaceDifficulty, raceDifficultyNumber } from './difficulty.ts';
+import { ensureRaceRankGrade } from './rankGrade.ts';
 import type { RaceState } from './state.ts';
 import { clientClearLevel, tierUnlocked } from './tiers.ts';
 import { grantInitialRacePoints, pushItemAmount } from './updated.ts';
@@ -220,6 +221,8 @@ register(
         // The VENUS difficulty is frozen from the player's grade on the first
         // open; every later open keeps the stored value.
         const difficultyFrozen = await ensureRaceDifficulty(playerId, loaded, config, tx);
+        // The race rank grade is frozen the same way, from the VENUS grade.
+        const rankGradeFrozen = await ensureRaceRankGrade(playerId, loaded, config, tx);
         // A walk stops on the panel right before a VENUS panel when the player
         // cannot pay for it, and the client never offers a move onto the VENUS
         // panel itself: it would show "Advance 0 tile" forever after the player
@@ -239,7 +242,13 @@ register(
           );
         });
         if (steppedVenus) await pushItemAmount(playerId, updated, config.racePointItemId, tx);
-        if (isInitialLogin || !hadActivityClock || difficultyFrozen || steppedVenus) {
+        if (
+          isInitialLogin ||
+          !hadActivityClock ||
+          difficultyFrozen ||
+          rankGradeFrozen ||
+          steppedVenus
+        ) {
           await saveRaceState(playerId, raceId, loaded, tx);
         }
         return loaded;

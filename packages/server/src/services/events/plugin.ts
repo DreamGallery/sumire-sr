@@ -85,6 +85,11 @@ export interface EventPlugin<Draft = unknown, Runtime = unknown> {
    * `initEventRegistry` re-runs it on every boot.
    */
   upgradeDraft?(draft: unknown): unknown | null;
+  /**
+   * Runs after a publish/rollback/delete of this kind is written and before the
+   * registry reloads; errors are logged and reported, never undo the write.
+   */
+  afterPersist?(): Promise<void>;
 }
 
 const plugins = new Map<string, EventPlugin>();

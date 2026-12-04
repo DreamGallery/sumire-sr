@@ -937,6 +937,22 @@ input[type='checkbox'].field-editable {
   font-size: 0.85em;
 }
 
+/* Link-password reveal after a generated reset: the only time it is shown. */
+.password-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem 0.9rem;
+  background: var(--surface);
+  border: 2px solid var(--editable);
+  border-radius: 6px;
+}
+
+.password-box .row-actions {
+  align-items: center;
+  padding: 0;
+}
+
 /* Race rank grades: inline colour preview next to the colour input. */
 .color-swatch {
   display: inline-block;

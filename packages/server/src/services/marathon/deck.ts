@@ -38,7 +38,7 @@ const CARD_DETAIL_MSG = 'Solis.Common.Proto.Api.MarathonDeckCardDetailInfo';
 const ACCESSORY_INFO_MSG = 'Solis.Common.Proto.Api.MarathonAccessoryInfo';
 const PHOTO_INFO_MSG = 'Solis.Common.Proto.Api.MarathonPhotoInfo';
 
-type QuestRow = Parameters<typeof prepareOwnedLiveAbilities>[1];
+export type QuestRow = Parameters<typeof prepareOwnedLiveAbilities>[1];
 type CharacterRow = Parameters<typeof prepareLiveEquipment>[4];
 
 function n(value: unknown): number {
@@ -219,7 +219,7 @@ function photoInfos(row: Decoded): Decoded[] {
 }
 
 /** One MarathonDeckInfo for deck `number`, built from the given DeckPositions rows. */
-async function buildDeckInfo(
+export async function buildDeckInfo(
   playerId: string,
   number: number,
   positionRows: Decoded[],

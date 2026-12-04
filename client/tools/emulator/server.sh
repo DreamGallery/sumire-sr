@@ -67,9 +67,22 @@ start_server() {
   printf '=== server.sh start %s branch=%s commit=%s ===\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$branch" "$commit" >>"$LOG"
 
+  # Published master overrides (race board rewards today) are served as patched
+  # master partitions. Build them with the same profile/data env the server is
+  # about to get; a failure must not stop the server (the client then keeps the
+  # master rewards).
+  overlay_env=""
+  if [ "${SUMIRE_MASTER_OVERLAY:-1}" != "0" ] && [ "${SUMIRE_RACE_OVERLAY:-1}" != "0" ]; then
+    if ! (cd "$API" && SUMIRE_PROFILE="$profile" node src/scripts/masterOverlay.ts >>"$LOG" 2>&1); then
+      overlay_env="SUMIRE_MASTER_OVERLAY=0 "
+      echo "warning: master overlay build failed; starting with the overlay off"
+      printf 'warning: master overlay build failed; starting with the overlay off\n' >>"$LOG"
+    fi
+  fi
+
   (
     cd "$API" &&
-      screen -dmS "$SESSION" /bin/bash -c "SUMIRE_PROFILE=$profile ${SUMIRE_MASTER_PROBE_RAIDQUEST:+SUMIRE_MASTER_PROBE_RAIDQUEST=$SUMIRE_MASTER_PROBE_RAIDQUEST }PORT=$PORT TLS=1 HTTP2=1 DEBUG_RPC=1 exec node src/server.ts >>../tools/emulator/idoly.server.log 2>&1"
+      screen -dmS "$SESSION" /bin/bash -c "SUMIRE_PROFILE=$profile ${overlay_env}${SUMIRE_MASTER_PROBE_RAIDQUEST:+SUMIRE_MASTER_PROBE_RAIDQUEST=$SUMIRE_MASTER_PROBE_RAIDQUEST }PORT=$PORT TLS=1 HTTP2=1 DEBUG_RPC=1 exec node src/server.ts >>../tools/emulator/idoly.server.log 2>&1"
   )
 
   i=0

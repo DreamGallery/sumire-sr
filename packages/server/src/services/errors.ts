@@ -53,16 +53,18 @@ export const ERROR_CODE = {
  * Error actions (`x-error-action` header) select the client-side handler:
  * `title` → back to the title screen (i.e. re-login), `store` → update dialog,
  * `retry` → retry dialog, `home` → dialog, then back to the home screen,
- * `continue` → dialog without navigation. Unknown/absent means a generic dialog.
- * Neither `none` (the client forwards it to the retry dialog) nor `continue`
- * works for a failed RPC: the client re-issues the request after every dismiss,
- * for screen loads and button actions alike. Only `home` breaks the loop.
+ * `continue_dialog` → one dialog, then Complete without re-sending the request,
+ * `continue_toast` → toast only, without re-sending the request. Plain
+ * `continue` is not a client case and falls through to the generic retry dialog.
+ * Unknown/absent also means a generic dialog.
  */
 export const ERROR_ACTION = {
   TITLE: 'title',
   RETRY: 'retry',
   HOME: 'home',
   CONTINUE: 'continue',
+  CONTINUE_DIALOG: 'continue_dialog',
+  CONTINUE_TOAST: 'continue_toast',
   NONE: 'none',
 } as const;
 
@@ -162,6 +164,14 @@ export function isAppRpcError(err: unknown): err is AppRpcError {
  * client-side handler later is a one-line change.
  */
 export const MIGRATION_ERROR_ACTION = ERROR_ACTION.CONTINUE;
+
+/**
+ * Link-password failures short-circuit in the client's
+ * `AccountManager.Migration.MigrateByPasswordAsync` on 3003/3004 after the
+ * global handler completes. The dialog is therefore the only feedback, and the
+ * player stays on the data-linkage sheet so they can reopen the password form.
+ */
+export const MIGRATE_PASSWORD_ERROR_ACTION = ERROR_ACTION.CONTINUE_DIALOG;
 
 const UNAUTHENTICATED_MESSAGE = /unauthenticated\b/i;
 

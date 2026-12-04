@@ -84,6 +84,7 @@ const TUNING_PATHS = [
   'cardCoolTimeMinutes',
   'requiredCardCoolTimeRacePointAmount',
   'initialRacePointAmount',
+  'diamondSplitMinGroupSize',
   'rivals',
 ];
 

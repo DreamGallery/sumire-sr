@@ -31,6 +31,11 @@ import {
 } from './boardPreview.ts';
 import { listRaceAreaIds, listRaceAreaQuests, listRacePanelsByAreas } from './master.ts';
 import {
+  chartIdPrefixFor,
+  songCatalog,
+  venusQuestIdsFromStructured,
+} from './questMusic.ts';
+import {
   RACE_ACTIVITY_LESSON_DEFAULTS,
   RACE_AREA_QUEST_REWARD_DEFAULTS,
   RACE_BOT_DEFAULT_COUNT,
@@ -40,6 +45,7 @@ import {
   RACE_BOT_MAX_NAMES,
   RACE_BOT_MAX_NAME_LENGTH,
   RACE_DEFAULT_CARD_COOL_TIME_MINUTES,
+  RACE_DEFAULT_DIAMOND_SPLIT_MIN_GROUP_SIZE,
   RACE_DEFAULT_GRADE_DIFFICULTY,
   RACE_DEFAULT_INITIAL_RACE_POINT_AMOUNT,
   RACE_DEFAULT_LIVE_PANEL_DIFFICULTY_NUMBER,
@@ -54,8 +60,13 @@ import {
   type RaceConfig,
   type RaceDraft,
   type RaceGradeDifficultyConfig,
+  type RaceQuestMusic,
   type RaceRankGrade,
 } from './types.ts';
+import { rebuildMasterOverlay } from '../masterUpdater/build.ts';
+import { registerMasterOverrideSource } from '../masterUpdater/sources.ts';
+import { resetMasterOverlayCache } from '../masterOverlay.ts';
+import { collectRaceOverrides } from './clientMasterOverlay.ts';
 
 export { RACE_DEFAULT_GRADE_DIFFICULTY };
 
@@ -88,10 +99,6 @@ function sameStrings(left: readonly string[], right: readonly string[]): boolean
   return left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 
-function sameNumbers(left: readonly number[], right: readonly number[]): boolean {
-  return left.length === right.length && left.every((entry, index) => entry === right[index]);
-}
-
 function sameRosterMap(
   left: Record<string, string>,
   right: Record<string, string>,
@@ -112,6 +119,24 @@ function samePanelRewards(
   return (
     sameStrings(keys, draftKeys) &&
     keys.every((key) => sameStrings(leftRewards[key] ?? [], rightRewards[key] ?? []))
+  );
+}
+
+function sameQuestMusic(
+  left: RaceDraft['questMusic'],
+  right: RaceDraft['questMusic'],
+): boolean {
+  const leftSongs = left ?? {};
+  const rightSongs = right ?? {};
+  const keys = Object.keys(leftSongs).sort();
+  const draftKeys = Object.keys(rightSongs).sort();
+  return (
+    sameStrings(keys, draftKeys) &&
+    keys.every(
+      (key) =>
+        leftSongs[key]?.musicId === rightSongs[key]?.musicId &&
+        leftSongs[key]?.chartId === rightSongs[key]?.chartId,
+    )
   );
 }
 
@@ -211,11 +236,27 @@ function parsePanelRewards(value: unknown): Record<string, string[]> {
   return rewards;
 }
 
+/**
+ * VENUS quest song overrides keyed by race quest id. An entry missing either id
+ * is dropped, like a `panelRewards` entry with no references.
+ */
+function parseQuestMusic(value: unknown): Record<string, RaceQuestMusic> {
+  const raw = objectValue(value);
+  const songs: Record<string, RaceQuestMusic> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    const song = objectValue(entry);
+    const musicId = s(song.musicId);
+    const chartId = s(song.chartId);
+    if (key !== '' && musicId !== '' && chartId !== '') songs[key] = { musicId, chartId };
+  }
+  return songs;
+}
+
 function parseRankGrades(value: unknown): RaceRankGrade[] {
   if (!Array.isArray(value) || value.length === 0) {
     return RACE_RANK_GRADE_DEFAULTS.map((grade) => ({ ...grade }));
   }
-  return value.map((entry) => {
+  const grades = value.map((entry) => {
     const raw = objectValue(entry);
     return {
       id: s(raw.id),
@@ -225,6 +266,40 @@ function parseRankGrades(value: unknown): RaceRankGrade[] {
       bottomColorCode: s(raw.bottomColorCode),
     };
   });
+  return canonicalRankGradeOrder(grades);
+}
+
+/** Default rank grade per id, used to restore the display thresholds. */
+const RACE_RANK_GRADE_DEFAULT_BY_ID = new Map(
+  RACE_RANK_GRADE_DEFAULTS.map((grade) => [grade.id, grade]),
+);
+
+/**
+ * Drafts published before the VENUS-grade rules store the seven default
+ * grades in the old (wrong) order, with panel-count thresholds attached to the
+ * rows. When the ids are the default ids in a non-canonical order, restore the
+ * canonical ladder and each grade's default display threshold; the authored
+ * names and colours are kept. A list already in canonical id order keeps its
+ * authored thresholds, and any other authored list is kept as is.
+ */
+function canonicalRankGradeOrder(grades: RaceRankGrade[]): RaceRankGrade[] {
+  const defaultIds = RACE_RANK_GRADE_DEFAULTS.map((grade) => grade.id);
+  if (grades.length !== defaultIds.length) return grades;
+  if (grades.every((grade, index) => grade.id === defaultIds[index])) return grades;
+  const byId = new Map(grades.map((grade) => [grade.id, grade]));
+  if (byId.size !== defaultIds.length) return grades;
+  if (!defaultIds.every((id) => byId.has(id))) return grades;
+  return defaultIds.map((id) => ({
+    ...(byId.get(id) as RaceRankGrade),
+    hierarchyPointFrom: (RACE_RANK_GRADE_DEFAULT_BY_ID.get(id) as RaceRankGrade)
+      .hierarchyPointFrom,
+  }));
+}
+
+/** Positive whole number, or `fallback` for anything else. */
+function positiveInteger(value: unknown, fallback: number): number {
+  const parsed = num(value, fallback);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function scheduleMs(value: string): number {
@@ -309,6 +384,7 @@ export function defaultRaceDraft(raceId: string): RaceDraft {
     requiredCardCoolTimeRacePointAmount: RACE_DEFAULT_REQUIRED_CARD_COOL_TIME_RACE_POINT_AMOUNT,
     initialRacePointAmount: RACE_DEFAULT_INITIAL_RACE_POINT_AMOUNT,
     rankGrades: RACE_RANK_GRADE_DEFAULTS.map((grade) => ({ ...grade })),
+    diamondSplitMinGroupSize: RACE_DEFAULT_DIAMOND_SPLIT_MIN_GROUP_SIZE,
     activityLesson: { ...RACE_ACTIVITY_LESSON_DEFAULTS },
     areaQuestReward: { ...RACE_AREA_QUEST_REWARD_DEFAULTS },
     rivals: RACE_RIVAL_COUNT,
@@ -316,6 +392,8 @@ export function defaultRaceDraft(raceId: string): RaceDraft {
     npcRosterByQuest: {},
     // Board panel rewards stay on master until the admin authors an override.
     panelRewards: {},
+    // VENUS quest songs stay on master until the admin authors an override.
+    questMusic: {},
     bots: defaultRaceBotConfig(),
   };
 }
@@ -349,6 +427,7 @@ const SCHEMA: EditorSchema = {
     { path: 'cardCoolTimeMinutes', type: 'number', label: 'Card cool time (minutes)' },
     { path: 'requiredCardCoolTimeRacePointAmount', type: 'number', label: 'Card cool time reset cost' },
     { path: 'initialRacePointAmount', type: 'number', label: 'Starting race points' },
+    { path: 'diamondSplitMinGroupSize', type: 'number', label: 'Diamond split min group size' },
     { path: 'rivals', type: 'number', label: 'Opponents shown (real players)' },
     { path: 'npcRosterId', type: 'string', label: 'Versus NPC roster' },
     // Structured sections. The admin renders these with race-specific editors
@@ -366,6 +445,7 @@ const SCHEMA: EditorSchema = {
     { path: 'areaQuestReward.raceMedalPerTier', type: 'number', label: 'Race medals per tier' },
     { path: 'npcRosterByQuest', type: 'object', label: 'Per-quest NPC rosters' },
     { path: 'panelRewards', type: 'object', label: 'Per-panel board rewards' },
+    { path: 'questMusic', type: 'object', label: 'VENUS quest song / chart' },
     { path: 'bots', type: 'object', label: 'Bots' },
     { path: 'bots.enabled', type: 'boolean', label: 'Generate bots' },
     { path: 'bots.count', type: 'number', label: 'Bot count' },
@@ -423,6 +503,10 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
         defaults.initialRacePointAmount,
       ),
       rankGrades: parseRankGrades(obj.rankGrades),
+      diamondSplitMinGroupSize: positiveInteger(
+        obj.diamondSplitMinGroupSize,
+        RACE_DEFAULT_DIAMOND_SPLIT_MIN_GROUP_SIZE,
+      ),
       activityLesson: {
         // Older drafts predate `racePointPerStepBase`; fall back to the default.
         racePointPerStepBase: num(
@@ -446,6 +530,7 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
       npcRosterId: s(obj.npcRosterId) || defaults.npcRosterId,
       npcRosterByQuest: parseNpcRosterByQuest(obj.npcRosterByQuest),
       panelRewards: parsePanelRewards(obj.panelRewards),
+      questMusic: parseQuestMusic(obj.questMusic),
       bots: parseBots(obj.bots),
       schedule: parseSchedule(obj.schedule ?? obj.Schedule),
     };
@@ -552,8 +637,8 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
           error(path, 'must not be negative');
         } else if (index === 0 && grade.hierarchyPointFrom !== 0) {
           error(path, 'the first grade must start at 0 hierarchy points');
-        } else if (previous !== null && grade.hierarchyPointFrom <= previous) {
-          error(path, `must be greater than the previous grade (${previous})`);
+        } else if (previous !== null && grade.hierarchyPointFrom < previous) {
+          error(path, `must not be lower than the previous grade (${previous})`);
         }
         previous = grade.hierarchyPointFrom;
       });
@@ -587,6 +672,13 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
       draft.requiredCardCoolTimeRacePointAmount,
     );
     nonNegativeInteger('initialRacePointAmount', draft.initialRacePointAmount);
+    // Diamond halves are player counts, so only a positive whole number makes a
+    // usable split threshold; `parseDraft` already coerces anything else.
+    if (!Number.isInteger(draft.diamondSplitMinGroupSize)) {
+      error('diamondSplitMinGroupSize', 'must be a whole number');
+    } else if (draft.diamondSplitMinGroupSize <= 0) {
+      error('diamondSplitMinGroupSize', 'must be a positive integer');
+    }
     nonNegativeInteger('activityLesson.maxHours', draft.activityLesson.maxHours);
     nonNegativeInteger('areaQuestReward.racePointPerTier', draft.areaQuestReward.racePointPerTier);
     nonNegativeInteger('areaQuestReward.raceMedalPerTier', draft.areaQuestReward.raceMedalPerTier);
@@ -680,6 +772,43 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
           error(`${path}.${index}`, 'must be a reward id or an inline rd_auto reference');
         }
       });
+    }
+
+    // VENUS quest songs: the quest must be a VENUS (type 3) panel quest of the
+    // race's board, and the song / chart must be master rows. The override
+    // reaches players only through the rebuilt master overlay, so an unknown id
+    // would silently leave the client with no song at all.
+    const songs = songCatalog();
+    if (songs !== null) {
+      const venusQuestIds = venusQuestIdsFromStructured(draft.areaIds);
+      for (const [questId, song] of Object.entries(draft.questMusic ?? {})) {
+        const path = `questMusic.${questId}`;
+        if (venusQuestIds !== null && !venusQuestIds.has(questId)) {
+          error(
+            path,
+            `"${questId}" is not a VENUS (type 3) panel quest of race ${draft.raceId}'s board`,
+          );
+        }
+        if (!songs.musicIds.has(song.musicId)) {
+          error(`${path}.musicId`, `music "${song.musicId}" is not a master Music row`);
+        }
+        if (!songs.chartIds.has(song.chartId)) {
+          error(
+            `${path}.chartId`,
+            `chart "${song.chartId}" is not a master MusicChartPattern id`,
+          );
+        }
+        if (
+          songs.musicIds.has(song.musicId) &&
+          songs.chartIds.has(song.chartId) &&
+          !song.chartId.startsWith(chartIdPrefixFor(song.musicId))
+        ) {
+          error(
+            `${path}.chartId`,
+            `chart "${song.chartId}" is not a chart of "${song.musicId}"`,
+          );
+        }
+      }
     }
 
     issues.push(...validateSchedule(draft.schedule));
@@ -779,25 +908,29 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
       );
     }
 
-    const thresholdsBefore = published.rankGrades.map((grade) => grade.hierarchyPointFrom);
-    const thresholdsAfter = draft.rankGrades.map((grade) => grade.hierarchyPointFrom);
-    if (!sameNumbers(thresholdsBefore, thresholdsAfter)) {
+    // The frozen grade is stored as a position in this ladder, so only an id
+    // list that is added to, removed from or reordered can renumber a player.
+    const idsBefore = published.rankGrades.map((grade) => grade.id);
+    const idsAfter = draft.rankGrades.map((grade) => grade.id);
+    if (!sameStrings(idsBefore, idsAfter)) {
       block(
         'rank-grades-changed',
-        'rank grade thresholds changed; existing players can move to a different grade',
+        'rank grade ids or order changed; frozen player grades can map to a different grade number',
       );
     } else if (
-      published.rankGrades.some(
-        (grade, index) =>
-          grade.id !== draft.rankGrades[index].id ||
-          grade.name !== draft.rankGrades[index].name ||
-          grade.topColorCode !== draft.rankGrades[index].topColorCode ||
-          grade.bottomColorCode !== draft.rankGrades[index].bottomColorCode,
-      )
+      published.rankGrades.some((grade, index) => {
+        const next = draft.rankGrades[index];
+        return (
+          grade.hierarchyPointFrom !== next.hierarchyPointFrom ||
+          grade.name !== next.name ||
+          grade.topColorCode !== next.topColorCode ||
+          grade.bottomColorCode !== next.bottomColorCode
+        );
+      })
     ) {
       warn(
         'rank-grade-labels-changed',
-        'rank grade names or colours changed; players keep their grade thresholds',
+        'rank grade names, colours or display thresholds changed; frozen player grades are kept',
       );
     }
 
@@ -825,6 +958,9 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
     if (!samePanelRewards(published.panelRewards, draft.panelRewards)) {
       tuning.push('board panel rewards');
     }
+    if (!sameQuestMusic(published.questMusic, draft.questMusic)) {
+      tuning.push('VENUS quest songs');
+    }
     if (tuning.length > 0) {
       warn(
         'race-tuning-changed',
@@ -834,6 +970,12 @@ export const racePlugin: EventPlugin<RaceDraft, RaceConfig> = {
 
     return impacts;
   },
+  afterPersist: async () => {
+    await rebuildMasterOverlay();
+    // Also on `unchanged`: the index may have been rewritten with a new hash.
+    resetMasterOverlayCache();
+  },
 };
 
 registerEventPlugin(racePlugin);
+registerMasterOverrideSource({ name: 'race', collect: () => collectRaceOverrides() });

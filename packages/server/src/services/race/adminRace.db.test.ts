@@ -65,10 +65,13 @@ async function dbAvailable(): Promise<boolean> {
 }
 
 after(async () => {
-  if (await dbAvailable()) {
-    await deleteTestPlayers(playerIds, accountIds);
+  try {
+    if (await dbAvailable()) {
+      await deleteTestPlayers(playerIds, accountIds);
+    }
+  } finally {
+    await client.end({ timeout: 5 });
   }
-  await client.end({ timeout: 5 });
 });
 
 async function seedPlayers(t: { skip: (message: string) => void }): Promise<boolean> {

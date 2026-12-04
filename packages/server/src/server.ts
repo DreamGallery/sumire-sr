@@ -15,6 +15,7 @@ import { registerFirebaseStorage } from './firebaseStorage.ts';
 import { registerNarrativePendingRoute } from './services/narrativePending.ts';
 import { registerInviteRoutes } from './routes/invites.ts';
 import { adminRoutes } from './routes/admin.ts';
+import { adminAccountRoutes } from './routes/adminAccounts.ts';
 import { adminEventRoutes } from './routes/adminEvents.ts';
 import { adminRosterRoutes } from './routes/adminRosters.ts';
 import { adminRaceRoutes } from './routes/adminRace.ts';
@@ -24,7 +25,9 @@ import { drizzleAdminStore } from './services/admin/store.drizzle.ts';
 import cookie from '@fastify/cookie';
 import { registerAssetMirror } from './assetMirror.ts';
 import { registerOctoStore } from './octoStore.ts'; // experimental, opt-in (SUMIRE_OCTO_DATABASE)
+import { racePayoutPlugin } from './services/race/payoutPlugin.ts';
 import { MASTER_BLOBS_DIR, raidQuestProbeBlobPath } from './services/master.ts';
+import { masterOverlayBlobPath } from './services/masterOverlay.ts';
 import { catalogDrafts as marathonCatalogDrafts } from './services/marathon/catalog.ts';
 import { catalogDrafts as moshikoiCatalogDrafts } from './services/moshikoi/catalog.ts';
 import { initEventRegistry, openEvents, registryLoaded, reloadEventRegistry } from './services/events/registry.ts';
@@ -394,6 +397,7 @@ export function buildServer(): FastifyInstance {
   // Event definition/schedule and NPC roster editors share the admin store.
   app.register(adminEventRoutes, { admin: { store: adminStore } });
   app.register(adminRosterRoutes, { admin: { store: adminStore } });
+  app.register(adminAccountRoutes, { admin: { store: adminStore } });
   // Race live-ops: player board state, balances and ranking.
   app.register(adminRaceRoutes, { admin: { store: adminStore } });
   // Read-only master-data lookups and the built admin console UI. The UI only
@@ -405,6 +409,8 @@ export function buildServer(): FastifyInstance {
   // Opt-in via SUMIRE_ASSET_MIRROR_DIR; separate from the `/v2/*` Octo proxy.
   registerAssetMirror(app, config.assetMirrorDir);
   registerOctoStore(app); // experimental, opt-in; unset leaves `/v2/*` proxying upstream
+  // VENUS race ranking payouts: catch up on start, then settle every minute.
+  app.register(racePayoutPlugin);
 
   app.all('/api/*', handler);
   app.all('/:service/:method', handler);
@@ -417,6 +423,11 @@ export function buildServer(): FastifyInstance {
     const variant = isSandbox() ? titleVariantBlobPath(type, file) : null;
     if (variant && existsSync(variant)) {
       return reply.header('content-type', 'application/octet-stream').send(readFileSync(variant));
+    }
+    // Master updater overrides: patched copies of the master packs.
+    const overlay = masterOverlayBlobPath(type, file);
+    if (overlay && existsSync(overlay)) {
+      return reply.header('content-type', 'application/octet-stream').send(readFileSync(overlay));
     }
     // Opt-in probe partition (SUMIRE_MASTER_PROBE_RAIDQUEST=1); null otherwise.
     const probe = raidQuestProbeBlobPath(type, file);
