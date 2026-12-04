@@ -12,14 +12,14 @@ import {
   SkillEfficacyType,
   SkillTriggerType,
   StatusEffectType,
-} from './enums.ts';
+} from '../enums.ts';
 import type { Actor, Simulation } from './engine.ts';
 import type { EffectSpec, SkillState } from './compile.ts';
-import { unsupported } from './compile.ts';
-import type { LiveSkillDetail, LiveSkillDetailTargetCardInfo } from './types.ts';
+import type { LiveSkillDetail, LiveSkillDetailTargetCardInfo } from '../types.ts';
 import type { StatusInstance } from './status.ts';
-import { hasPrefix, n } from './util.ts';
-import { statusEfficacy } from './statusNames.ts';
+import { n } from '../util.ts';
+import { hasPrefix } from './util.ts';
+import { statusEfficacy, unsupported } from '../skillDefinitions.ts';
 
 type EffectHandler = (e: Simulation, source: Actor, target: Actor, skill: SkillState, spec: EffectSpec) => number;
 

@@ -150,7 +150,7 @@ export function buildRaceLiveQuestInfoFromRows(
                 npcRosters,
                 n(difficulty.DifficultyLevel),
               ),
-        HighestScore: n(highScores[String(difficultyNumber)]),
+        HighestScore: highScores[String(difficultyNumber)] ?? 0,
         Unlocked: tierUnlocked(difficulties, currentClear, difficultyNumber, {
           managerLevelConditions,
         }),

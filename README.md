@@ -82,6 +82,14 @@ On an empty database with no game data the server boots and sandbox `Auth:Create
 
 Never commit real account tokens, captures, or personal data into this repository.
 
+### Live scoring
+
+Set `SUMIRE_LIVE_ENGINE` in the repository's `.env` to choose how the server scores Quest, Marathon, and Race Lives. The default, `legacy`, uses the original TypeScript simulator. Set it to `solis-beat` to use the TypeScript port of SolisBeatEngine for solo and battle Lives.
+
+Restart the Node server after changing the setting. With Docker Compose, run `docker compose up -d server` to apply it. The startup log shows the active engine.
+
+`solis-beat` reads optional beat-rate and critical-threshold overrides from `music_beat_rate_supplement.json` and `quest_critical_threshold_supplement.json` in `$SUMIRE_DATA_DIR/solis-beat/`.
+
 ### Marathon event (experimental)
 
 Marathon events are event definitions in the database (`event_definitions`, `event_schedule`, `event_definition_history`). On startup the server imports each catalog file under `packages/server/src/services/marathon/catalog/` that is not already in the database, along with its optional `schedule` block (`startsAt`, `endsAt`, `exchangeEndsAt`, ISO times). An event is open while its schedule window is open. If the database is down, the catalog files and their schedule blocks are used instead. `marathon-placeholder` is the checked-in fake and has no schedule.

@@ -4,7 +4,7 @@
 
 // Deterministic tests for the TypeScript port of the Solis live simulator.
 //
-// Run with `npm run test:live` (plain node, no test framework). Exits non-zero
+// Run with `npm run test:live-engine` (plain node, no test framework). Exits non-zero
 // on the first failing assertion group.
 
 import assert from 'node:assert/strict';
@@ -23,9 +23,10 @@ import {
   beatScoreCoefficientPermil,
   newRand,
   simulate,
-} from './index.ts';
-import type { CardData, Input } from './input.ts';
-import { AttributeType, CardType, MusicChartType, SkillCategoryType, SkillEfficacyType, SkillTargetType, SkillTriggerType, StatusEffectType } from './enums.ts';
+} from '../index.ts';
+import type { CardData, Input } from '../input.ts';
+import { compileEffect } from './compile.ts';
+import { AttributeType, CardType, MusicChartType, SkillCategoryType, SkillEfficacyType, SkillTargetType, SkillTriggerType, StatusEffectType } from '../enums.ts';
 import type {
   ComboAdvantage,
   LiveDeckCard,
@@ -40,10 +41,10 @@ import type {
   SkillEfficacy,
   SkillTarget,
   SkillTrigger,
-} from './types.ts';
+} from '../types.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const masterDir = join(here, '..', '..', '..', 'phaseA2', 'out', 'structured');
+const masterDir = join(here, '..', '..', '..', '..', 'phaseA2', 'out', 'structured');
 
 let failed = 0;
 let passed = 0;
@@ -367,6 +368,32 @@ test('simulate: same seed produces an identical result', () => {
   const left = simulate(handFixture(123456789n));
   const right = simulate(handFixture(123456789n));
   assert.deepEqual(left, right);
+});
+
+test('status duration accepts a numeric variant and uses the master target', () => {
+  const input = handFixture(1n);
+  const row = { Type: SkillEfficacyType.ScoreUp, SkillTargetId: 'target-self', Grade: 1 };
+  const variant = 'ef-score_up-1-target-self-41-07';
+  input.Efficacies.set(variant, row);
+  assert.equal(compileEffect(input, variant, '').duration, 41);
+  const legacy = 'ef-score_up-1-target-center-23';
+  input.Efficacies.set(legacy, { ...row, Description: '[17ビート]' });
+  const effect = compileEffect(input, legacy, '');
+  assert.equal(effect.duration, 17);
+  assert.equal(effect.target.kind, SkillTargetType.Self);
+  input.Efficacies.set(legacy, row);
+  assert.throws(() => compileEffect(input, legacy, ''), /missing status duration/);
+});
+
+test('eligible passive rolls accept thresholds above 1000', () => {
+  const input = handFixture(123456789n);
+  const expected = simulate(input);
+  const level = input.Skills.get('sk-test-passive')!.Levels![0];
+  assert.ok(expected.ActivatedPassiveSkills?.some((skill) => skill.Activated));
+  level.ProbabilityPermil = 10000;
+  assert.deepEqual(simulate(input), expected);
+  level.ProbabilityPermil = -1;
+  assert.throws(() => simulate(input), /invalid skill costs or probability/);
 });
 
 test('simulate: different seeds produce different results', () => {

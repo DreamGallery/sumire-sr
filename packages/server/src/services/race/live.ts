@@ -1,3 +1,5 @@
+import { score64, scoreValue } from '../../live/score64.ts';
+import { simulateChallenge } from '../failedLive.ts';
 // Shared live-battle runner for the race RPCs, modelled on
 // `services/marathon/quest.ts`: the engine decides the clear, the deck comes
 // from the race deck storage (`RaceDecks:<raceId>`), and a failed attempt only
@@ -15,9 +17,6 @@ import { randomBytes } from 'node:crypto';
 import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 import type { Executor } from '../../db/tx.ts';
 import { db } from '../../db/client.ts';
-import { simulate } from '../../live/engine.ts';
-import type { Input } from '../../live/input.ts';
-import type { LiveResult } from '../../live/types.ts';
 import {
   loadLiveFormation,
   prepareLiveInput,
@@ -88,6 +87,9 @@ export function formationCardIds(formation: LiveFormation): string[] {
 }
 
 export interface RaceLiveRunOptions {
+  challenge: readonly (string | number)[];
+  /** A panel may clear on the sum of multiple failed attempts. */
+  beforeScore?: number | string;
   playerId: string;
   raceId: string;
   /** Compiled race draft: its NPC roster and tier rules drive the opponent. */
@@ -103,10 +105,9 @@ export interface RaceLiveRunOptions {
 
 export interface RaceLiveRun {
   result: Decoded;
-  score: number;
+  score: number | string;
   cleared: boolean;
   patterns: Decoded[];
-  questLike: Decoded;
 }
 
 /** Runs the live for a race quest tier and reports the engine outcome. */
@@ -138,14 +139,20 @@ export async function runRaceLive(options: RaceLiveRunOptions): Promise<RaceLive
     exec,
     Object.keys(npcOptions).length > 0 ? npcOptions : undefined,
   );
-  const result = simulate(input as Input) as LiveResult;
+  const threshold = score64(questLike.ClearScore);
+  const prior = options.beforeScore;
+  const result = await simulateChallenge(input, formation, {
+    playerId, tx: exec, stage: [...options.challenge, raceId, raceQuestId, difficultyNumber, npcRosterId ?? ''],
+    cleared: prior !== undefined && threshold > 0n
+      ? report => score64(prior) + score64(report.UserInfos?.[0]?.UserResult?.Score) >= threshold
+      : undefined,
+  });
   const playerResult = result.UserInfos?.[0]?.UserResult;
   if (!playerResult) throw new Error('live produced no player result');
-  const score = n(playerResult.Score);
-  if (score < 0) throw new Error('live score is negative');
+  const score = scoreValue(playerResult.Score);
+
   const patterns = questStartRankPatterns(questLike, RANK_PATTERN_AREA_TYPE_DAILY);
   const { rankType, plus } = questStartScoreRank(patterns, score);
-  void raceId;
   void rankType;
   void plus;
   return {
@@ -153,6 +160,5 @@ export async function runRaceLive(options: RaceLiveRunOptions): Promise<RaceLive
     score,
     cleared: result.Cleared === true,
     patterns,
-    questLike,
   };
 }

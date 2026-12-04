@@ -13,12 +13,12 @@ import {
   PhotoAbilityType,
   SkillEfficacyType,
   StatusEffectType,
-} from './enums.ts';
+} from '../enums.ts';
 import type { Actor, Simulation } from './engine.ts';
 import type { EffectSpec, SkillState } from './compile.ts';
-import { relatedStatuses, statusEfficacy } from './statusNames.ts';
-import type { LiveCardStatusEffect, LiveStatusEffectReason } from './types.ts';
-import { n } from './util.ts';
+import { statusEfficacy, statusNames } from '../skillDefinitions.ts';
+import type { LiveCardStatusEffect, LiveStatusEffectReason } from '../types.ts';
+import { n } from '../util.ts';
 
 export interface StatusInstance {
   spec: EffectSpec;
@@ -32,6 +32,17 @@ export interface StatusTotals {
   sum: number;
   cap: number;
   limit: number;
+}
+
+/** go: relatedStatuses — map base status -> its prefixed variant. */
+function relatedStatuses(prefix: string): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const [name, value] of statusNames) {
+    if (!name.startsWith(prefix)) continue;
+    const base = statusNames.get(name.slice(prefix.length));
+    if (base !== undefined) out.set(base, value);
+  }
+  return out;
 }
 
 const limitStatuses = relatedStatuses('limit_break_');

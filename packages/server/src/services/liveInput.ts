@@ -53,8 +53,9 @@ import {
   listSkills,
 } from '../master/index.ts';
 import { MoodType, PhotoAbilityType, StatusEffectType } from '../live/enums.ts';
-import { conversionStatusEfficacyType } from '../live/compile.ts';
-import { maxActorSkills } from '../live/engine.ts';
+import { conversionStatusEfficacyType } from '../live/skillDefinitions.ts';
+import { maxActorSkills } from '../live/input.ts';
+import { accessoryFitsCharacter, photoFitsCharacter } from '../live/equipment.ts';
 import {
   applyGrants,
   addManagerExp,
@@ -70,11 +71,11 @@ import {
   NPCRoster,
   PhotoTargetIndexes,
   ResolveCharacterAdvantage,
-  beatScoreCoefficientPermil,
-  simulate,
-} from '../live/index.ts';
+} from '../live/preparation.ts';
+import { beatScoreCoefficientPermil } from '../live/legacy/beatCoefficient.ts';
 import type {
   CardData,
+  PreparedLiveInput,
   Input,
   LiveDeckCard,
   LiveDeckCardSkill,
@@ -401,7 +402,7 @@ function mergeInto(target: Decoded, source: Decoded): void {
 }
 
 /** Port of Solis `LiveResultCharacterIDs`. */
-export function liveResultCharacterIds(input: Input, result: LiveResult): string[] {
+export function liveResultCharacterIds(input: Input, result: LiveResult<number | string>): string[] {
   const ids: string[] = [];
   const cards = result.UserInfos?.[0]?.UserDeck?.Cards ?? [];
   for (const card of cards) {
@@ -531,7 +532,7 @@ export async function newLiveInput(
   q: Quest,
   seed: bigint,
   exec: Executor = db,
-): Promise<{ input: Input; music: MusicRow | null }> {
+): Promise<{ input: Input; music: MusicRow; reference: MusicChartPattern[] }> {
   const setting = await getSetting();
   if (setting === null) throw new Error('master Setting is missing');
   const chart = (await listMusicChartPatterns(s(q.MusicChartPatternId))).sort(
@@ -574,7 +575,7 @@ export async function newLiveInput(
     Seed: seed,
     BeatScoreCoefficientPermil: coefficient,
   };
-  return { input, music };
+  return { input, music, reference: reference as unknown as MusicChartPattern[] };
 }
 
 // ---------------------------------------------------------------------------
@@ -912,7 +913,7 @@ export async function prepareLiveEquipment(
     const groupID = s(accessory.CharacterGroupId);
     if (
       n(accessory.CategoryType) !== category ||
-      (ownerID !== '' && ownerID !== s(character.Id)) ||
+      !accessoryFitsCharacter(s(character.Id), ownerID) ||
       (groupID !== '' && groupID !== s(character.CharacterGroupId))
     ) {
       failed('accessory cannot be equipped by this card');
@@ -949,7 +950,7 @@ export async function prepareLiveEquipment(
     const photo = userPhotos.get(id);
     if (photo === undefined) failed('photo is not owned');
     const photoCharacters = toArray(photo.CharacterIds);
-    if (photoCharacters.length > 0 && !photoCharacters.includes(s(character.Id))) {
+    if (!photoFitsCharacter(s(character.Id), photoCharacters)) {
       failed('photo is not equipable by this idol');
     }
     if (s(photo.PhotoRecipeId) !== '') retouched += 1;
@@ -1428,14 +1429,14 @@ export async function prepareLiveInput(
   formation: LiveFormation | null,
   exec: Executor = db,
   options?: PrepareLiveInputOptions,
-): Promise<Input> {
+): Promise<PreparedLiveInput> {
   if (q === null || req === null || n(req.DeckNumber) < 0) {
     throw new LivePreconditionError('a quest and saved deck are required');
   }
   if (toArray(req.UserBuddyDeckPositions).length > 0) {
     failed('friend buddy live units are not supported');
   }
-  const { input, music } = await newLiveInput(q, seed, exec);
+  const { input, music, reference } = await newLiveInput(q, seed, exec);
   const setting = input.Setting;
   if (formation === null) throw new LivePreconditionError('live formation is required');
   const deck = { Number: n(req.DeckNumber), Name: formation.Name };
@@ -1629,5 +1630,13 @@ export async function prepareLiveInput(
   }
   const audiences = AllocateAudience(actors, n(q.MaxCapacity), setting);
   for (let i = 0; i < deckCards.length; i++) deckCards[i].AudienceAmount = audiences[i];
-  return input;
+  const playerAudienceCharacters = npc === null ? undefined : characters.map(character => ({
+    CharacterId: s(character.CharacterId),
+    LightFanAmount: n(character.LightFanAmount),
+    MiddleFanAmount: n(character.MiddleFanAmount),
+    HeavyFanAmount: n(character.HeavyFanAmount),
+    AudienceCandidateAmount: character.AudienceCandidateAmount == null ? undefined : n(character.AudienceCandidateAmount),
+  }));
+  return { ...input, music, referenceChart: reference, characters: [...byMasterCharacter.values()],
+    advantage: characterAdvantage ?? null, playerAudienceCharacters };
 }

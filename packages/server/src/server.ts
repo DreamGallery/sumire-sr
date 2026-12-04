@@ -4,12 +4,13 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSecureContext } from 'node:tls';
 import { decrypt, encrypt } from './gateway/crypto.ts';
-import { config, publicTlsConfig } from './config.ts';
+import { config, DATA_DIR, publicTlsConfig } from './config.ts';
 import { logCaFingerprint, registerCaBootstrap } from './caBootstrap.ts';
 import { dispatchRpc } from './services/router.ts';
 import { GRPC_STATUS, ERROR_CODE, ERROR_ACTION, NOT_IMPLEMENTED_MESSAGE, encodeBinHeader, encodeGrpcMessage, isAppRpcError, isNotImplementedError, isUnauthenticatedError } from './services/errors.ts';
 import { publicKeyFingerprint } from './auth/jwt.ts';
 import { ensureTlsCert } from './tls.ts';
+import { liveEngine } from './services/liveScoring.ts';
 import { registerFirebaseEmu } from './firebaseEmu.ts';
 import { registerFirebaseStorage } from './firebaseStorage.ts';
 import { registerNarrativePendingRoute } from './services/narrativePending.ts';
@@ -447,6 +448,7 @@ export function buildServer(): FastifyInstance {
 }
 
 export async function start() {
+  console.log('[live] scoring engine', { engine: liveEngine() });
   // Load the signing key at boot, not on the first request: the "[jwt] key
   // pair from …" line (or the loud WARNING when a new key is generated) must be
   // visible in the server log next to "Server listening".
@@ -466,7 +468,7 @@ export async function start() {
     });
     const { drizzleRosterStore } = await import('./services/rosters/store.drizzle.ts');
     const { initRosterCache, listRosterIds } = await import('./services/rosters/cache.ts');
-    const rosterLoad = initRosterCache({ store: drizzleRosterStore() });
+    const rosterLoad = initRosterCache({ store: drizzleRosterStore(), seedFile: join(DATA_DIR, 'npc-rosters.json') });
     // If the timeout wins, the load keeps running in the background. When it
     // later succeeds and the event registry is already loaded, refresh the
     // registry so the late roster rows are visible. Failures are only logged.

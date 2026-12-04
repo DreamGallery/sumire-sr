@@ -5,8 +5,6 @@
  * unimplemented home-screen buttons and the accessory screens.
  */
 export const SANDBOX_BLOCKED_RPCS: ReadonlySet<string> = new Set([
-  // Entry call of the home LIVE page (quests, contests, PvP, towers...).
-  'Quest:Top',
   // Entry call of the home Shop page.
   'Shop:List',
   // Home Roulette button.

@@ -10,6 +10,7 @@ import type {
   Quest,
   QuestAudienceAdvantage,
   QuestPressure,
+  QuestCharacterAdvantage,
   ComboAdvantage,
   QuestStaminaConsumption,
   Setting,
@@ -19,7 +20,7 @@ import type {
   SkillTrigger,
 } from './types.ts';
 
-export const RULESET_VERSION = 'live-v5';
+export const maxActorSkills = 64;
 
 /** Scoring identity of a card, independent of any visual replacement idol. */
 export interface CardData {
@@ -66,4 +67,20 @@ export interface Input {
   DisableBaseCriticalRate?: boolean;
   /** Zero derives the coefficient from `Chart` at initialization. */
   BeatScoreCoefficientPermil?: number;
+}
+
+/** Master rows needed alongside the existing per-match formation and rules. */
+export interface PreparedLiveInput extends Input {
+  /** Account-wide fan inputs for the player's Battle scoring seats. */
+  playerAudienceCharacters?: {
+    CharacterId: string;
+    LightFanAmount: number;
+    MiddleFanAmount: number;
+    HeavyFanAmount: number;
+    AudienceCandidateAmount?: number;
+  }[];
+  music: { Id: string; ComboAdvantageId?: string | null };
+  referenceChart: MusicChartPattern[];
+  characters: { Id: string; CharacterGroupId?: string | null; Type?: number | null }[];
+  advantage: QuestCharacterAdvantage | null;
 }

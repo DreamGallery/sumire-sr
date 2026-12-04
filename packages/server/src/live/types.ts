@@ -226,30 +226,30 @@ export interface LiveUserDeck {
 }
 
 /** A simulation user (papi.LiveUserInfo). */
-export interface LiveUserInfo {
+export interface LiveUserInfo<N extends number | string = number> {
   Index?: number | null;
   UserId?: string | null;
   Name?: string | null;
   EmblemId?: string | null;
   UserDeck?: LiveUserDeck | null;
-  UserResult?: LiveUserResult | null;
+  UserResult?: LiveUserResult<N> | null;
   IsNpc?: boolean | null;
 }
 
 /** Per-card result (papi.LiveCardResult). */
-export interface LiveCardResult {
+export interface LiveCardResult<N extends number | string = number> {
   CardId?: string | null;
-  TotalScore?: number | null;
+  TotalScore?: N | null;
 }
 
 /** Per-user result (papi.LiveUserResult). */
-export interface LiveUserResult {
-  Score?: number | null;
+export interface LiveUserResult<N extends number | string = number> {
+  Score?: N | null;
   CriticalCount?: number | null;
   HitCount?: number | null;
   MissCount?: number | null;
   MaxComboCount?: number | null;
-  CardResults?: LiveCardResult[] | null;
+  CardResults?: LiveCardResult<N>[] | null;
 }
 
 /** A log line (papi.LiveLogDescription). */
@@ -265,19 +265,19 @@ export interface LiveSkillFailure {
 }
 
 /** A per-target detail row (papi.LiveSkillDetailTargetCardInfo). */
-export interface LiveSkillDetailTargetCardInfo {
+export interface LiveSkillDetailTargetCardInfo<N extends number | string = number> {
   TargetCardIndex?: number | null;
-  Value?: number | null;
+  Value?: N | null;
 }
 
 /** A skill detail (papi.LiveSkillDetail). */
-export interface LiveSkillDetail {
+export interface LiveSkillDetail<N extends number | string = number> {
   EfficacyIndex?: number | null;
-  Value?: number | null;
+  Value?: N | null;
   StatusType?: number | null;
   TargetCardIndexes?: number[] | null;
   EffectiveChartCount?: number | null;
-  TargetCardInfos?: LiveSkillDetailTargetCardInfo[] | null;
+  TargetCardInfos?: LiveSkillDetailTargetCardInfo<N>[] | null;
 }
 
 /** A skill status row (papi.LiveSkillStatus). */
@@ -294,82 +294,82 @@ export interface LiveStatusEffectReason {
 }
 
 /** A status effect row (papi.LiveCardStatusEffect). */
-export interface LiveCardStatusEffect {
+export interface LiveCardStatusEffect<N extends number | string = number> {
   StatusType?: number | null;
   SkillEfficacyType?: number | null;
-  Value?: number | null;
+  Value?: N | null;
   Grade?: number | null;
   RemainEffectedChartCount?: number | null;
   MaxGrade?: number | null;
-  Value2?: number | null;
+  Value2?: N | null;
   StatusReasons?: LiveStatusEffectReason[] | null;
   LimitBreakMaxGrade?: number | null;
 }
 
 /** A card snapshot (papi.LiveCardStatus). */
-export interface LiveCardStatus {
+export interface LiveCardStatus<N extends number | string = number> {
   CardIndex?: number | null;
-  Stamina?: number | null;
-  Dance?: number | null;
-  Vocal?: number | null;
-  Visual?: number | null;
-  Effects?: LiveCardStatusEffect[] | null;
+  Stamina?: N | null;
+  Dance?: N | null;
+  Vocal?: N | null;
+  Visual?: N | null;
+  Effects?: LiveCardStatusEffect<N>[] | null;
   SkillStatuses?: LiveSkillStatus[] | null;
 }
 
 /** A user snapshot (papi.LiveUserStatus). */
-export interface LiveUserStatus {
+export interface LiveUserStatus<N extends number | string = number> {
   UserIndex?: number | null;
   CurrentComboCount?: number | null;
-  TotalScore?: number | null;
+  TotalScore?: N | null;
 }
 
 /** A beat (papi.LiveBeat). */
-export interface LiveBeat {
+export interface LiveBeat<N extends number | string = number> {
   Order?: number | null;
   CardIndex?: number | null;
-  Score?: number | null;
+  Score?: N | null;
   IsCritical?: boolean | null;
 }
 
 /** A skill activation (papi.LiveSkill). */
-export interface LiveSkill {
+export interface LiveSkill<N extends number | string = number> {
   Order?: number | null;
   CardIndex?: number | null;
   SkillIndex?: number | null;
   Activated?: boolean | null;
-  Stamina?: number | null;
-  Score?: number | null;
+  Stamina?: N | null;
+  Score?: N | null;
   IsCritical?: boolean | null;
-  Details?: LiveSkillDetail[] | null;
+  Details?: LiveSkillDetail<N>[] | null;
   Failures?: LiveSkillFailure[] | null;
   IsComboBreak?: boolean | null;
-  CardStatuses?: LiveCardStatus[] | null;
-  UserStatuses?: LiveUserStatus[] | null;
+  CardStatuses?: LiveCardStatus<N>[] | null;
+  UserStatuses?: LiveUserStatus<N>[] | null;
   Descriptions?: LiveLogDescription[] | null;
 }
 
 /** A chart row (papi.LiveChart). */
-export interface LiveChart {
+export interface LiveChart<N extends number | string = number> {
   Number?: number | null;
   ChartType?: number | null;
   AttributeType?: number | null;
-  Beats?: LiveBeat[] | null;
-  ActivatedSkill?: LiveSkill | null;
-  ActivatedPassiveSkills?: LiveSkill[] | null;
-  UserStatuses?: LiveUserStatus[] | null;
-  CardStatuses?: LiveCardStatus[] | null;
+  Beats?: LiveBeat<N>[] | null;
+  ActivatedSkill?: LiveSkill<N> | null;
+  ActivatedPassiveSkills?: LiveSkill<N>[] | null;
+  UserStatuses?: LiveUserStatus<N>[] | null;
+  CardStatuses?: LiveCardStatus<N>[] | null;
 }
 
 /** The simulation output (papi.LiveResult). */
-export interface LiveResult {
-  UserInfos?: LiveUserInfo[] | null;
-  ActivatedPassiveSkills?: LiveSkill[] | null;
-  Charts?: LiveChart[] | null;
+export interface LiveResult<N extends number | string = number> {
+  UserInfos?: LiveUserInfo<N>[] | null;
+  ActivatedPassiveSkills?: LiveSkill<N>[] | null;
+  Charts?: LiveChart<N>[] | null;
   TotalAudienceAmount?: number | null;
   Cleared?: boolean | null;
   IsDisplayDetailAvailable?: boolean | null;
-  PreChart?: LiveChart | null;
+  PreChart?: LiveChart<N> | null;
   DetailLogId?: string | null;
 }
 

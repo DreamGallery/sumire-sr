@@ -14,12 +14,12 @@ import {
   SkillFailureType,
   SkillTriggerType,
   StatusEffectType,
-} from './enums.ts';
+} from '../enums.ts';
 import type { Actor, Simulation } from './engine.ts';
 import type { SkillState } from './compile.ts';
-import type { LiveLogDescription, LiveSkill, LiveSkillFailure } from './types.ts';
+import type { LiveLogDescription, LiveSkill, LiveSkillFailure } from '../types.ts';
 import { cooldownBonusForSlot } from './compile.ts';
-import { n } from './util.ts';
+import { n } from '../util.ts';
 
 export function skillFailureRow(index: number, reason: number): LiveSkillFailure {
   return { CardIndex: index, Type: reason, EachFailureTypes: [reason] };

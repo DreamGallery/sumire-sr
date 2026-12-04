@@ -217,9 +217,13 @@ function keyOf(spec: FieldSpec, el: Decoded): string | null {
   return parts.join('\u0001');
 }
 
+// A stored zero overrides the fan-derived Battle audience. An absent field uses the fallback.
+const characterDefaults = new Set(['AudienceCandidateAmount']);
+
 function encodeElement(shape: MessageShape, el: Decoded): string {
   const w = new Writer();
-  encodeMessage(shape, el, w);
+  const defaults = shape.name === 'Solis.Common.Proto.Transaction.UserCharacter' ? characterDefaults : undefined;
+  encodeMessage(shape, el, w, true, defaults);
   return Buffer.from(w.toBytes()).toString('base64');
 }
 

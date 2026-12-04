@@ -1,3 +1,5 @@
+import { score64, scoreValue } from '../../live/score64.ts';
+import { simulateChallenge } from '../failedLive.ts';
 /**
  * Marathon:StartQuest. Modelled on Quest:Start (`../quest.ts`): the live is run
  * server-side from the marathon quest and difficulty master rows, rewards come
@@ -32,7 +34,7 @@ import { addManagerExp } from '../../master/reward.ts';
 import { commonResponse } from '../activity.ts';
 import { liveAbilityPhotoType, liveResultCharacterIds, loadLiveFormation, prepareLiveInput } from '../liveInput.ts';
 import type { PrepareLiveInputReport } from '../liveInput.ts';
-import { maxActorSkills } from '../../live/engine.ts';
+import { maxActorSkills } from '../../live/input.ts';
 import { MissionType, advanceUserMissions, reachUserMissions } from '../missionProgress.ts';
 import {
   compactUpdated,
@@ -48,9 +50,6 @@ import {
 } from '../quest.ts';
 import { unlockLiveMusic } from '../liveMusic.ts';
 import { PCG, Rand } from '../../live/pcg.ts';
-import { simulate } from '../../live/engine.ts';
-import type { Input } from '../../live/input.ts';
-import type { LiveResult } from '../../live/types.ts';
 import { marathonConfig, marathonWindowFor } from './catalog.ts';
 import { npcLevelFor } from './plugin.ts';
 import { n } from './numeric.ts';
@@ -245,11 +244,12 @@ register(
           { playerId, effects, bonusSkills, skipped },
           'marathon live bonus effects',
         );
-        const result = simulate(input as Input) as LiveResult;
+        const result = await simulateChallenge(input, formation, {
+          playerId, tx, stage: [RPC, marathonId, window.startTime, marathonQuestId, difficultyNumber, npcRosterId ?? ''],
+        });
         const playerResult = result.UserInfos?.[0]?.UserResult;
         if (!playerResult) throw new Error('live produced no player result');
-        const score = n(playerResult.Score);
-        if (score < 0) throw new Error('live score is negative');
+        const score = scoreValue(playerResult.Score);
 
         const patterns = questStartRankPatterns(questLike, RANK_PATTERN_AREA_TYPE_DAILY);
         const { rankType, plus } = questStartScoreRank(patterns, score);
@@ -326,7 +326,7 @@ register(
               pushUpdated(updated, 'Missions', row);
             }
           }
-          if (score > 0) {
+          if (score64(score) > 0n) {
             for (const row of await reachUserMissions(
               playerId,
               MissionType.QuestAllScoreAchievement,
@@ -347,7 +347,7 @@ register(
         const diffRecord = questRecord.diffs[key] ?? { cleared: false, highestScore: 0, rankType: 0, plus: 0 };
         if (cleared) {
           diffRecord.cleared = true;
-          if (score > diffRecord.highestScore) {
+          if (score64(score) > score64(diffRecord.highestScore)) {
             diffRecord.highestScore = score;
             diffRecord.rankType = rankType;
             diffRecord.plus = plus;

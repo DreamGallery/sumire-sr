@@ -4,10 +4,10 @@
 
 // Ported from Solis internal/makino/live/beat_coefficient.go.
 
-import { MusicChartType } from './enums.ts';
-import type { MusicChartPattern } from './types.ts';
+import { MusicChartType } from '../enums.ts';
+import type { MusicChartPattern } from '../types.ts';
 import { beatScoreCoefficientPermilOverrides } from './data/scoring.ts';
-import { n } from './util.ts';
+import { n } from '../util.ts';
 
 let validated = false;
 

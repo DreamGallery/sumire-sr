@@ -1,3 +1,4 @@
+import { score64, scoreValue, type LiveInteger } from '../live/score64.ts';
 import { db } from '../db/client.ts';
 import type { Executor } from '../db/tx.ts';
 import { listMissions } from '../master/index.ts';
@@ -43,7 +44,7 @@ export const MissionType = {
 export function advanceUserMissions(
   playerId: string,
   missionType: number,
-  amount: number,
+  amount: LiveInteger,
   targetIds: string[],
   exec: Executor = db,
 ): Promise<Decoded[]> {
@@ -54,7 +55,7 @@ export function advanceUserMissions(
 export function reachUserMissions(
   playerId: string,
   missionType: number,
-  value: number,
+  value: LiveInteger,
   targetIds: string[],
   exec: Executor = db,
 ): Promise<Decoded[]> {
@@ -64,14 +65,14 @@ export function reachUserMissions(
 async function updateUserMissions(
   playerId: string,
   missionType: number,
-  amount: number,
+  amount: LiveInteger,
   reach: boolean,
   targetIds: string[],
   exec: Executor,
 ): Promise<Decoded[]> {
   const active = (await listElements(playerId, 'Missions', exec)).filter(missionCanProgress);
   if (active.length === 0) return [];
-  if (amount <= 0) throw new Error('mission progress amount must be positive');
+  if (score64(amount) <= 0n) throw new Error('mission progress amount must be positive');
   const masters = new Map((await listMissions()).map((row) => [String(row.Id), row as unknown as Decoded]));
   const userById = new Map(active.map((row) => [String(row.MissionId), row]));
 
@@ -131,7 +132,7 @@ export function applyMissionProgress(
   mission: Decoded,
   master: Decoded | undefined,
   missionType: number,
-  amount: number,
+  amount: LiveInteger,
   reach: boolean,
   targetIds: string[],
   now: number,
@@ -145,32 +146,28 @@ export function applyMissionProgress(
     : addMissionProgress(mission, master, amount, now);
 }
 
-function reachMissionProgress(mission: Decoded, master: Decoded, value: number, now: number) {
-  if (value <= Number(mission.Progress ?? 0)) return { newlyCompleted: false, changed: false };
-  return addMissionProgress(mission, master, value - Number(mission.Progress ?? 0), now);
+function reachMissionProgress(mission: Decoded, master: Decoded, value: LiveInteger, now: number) {
+  if (score64(value) <= score64(mission.Progress)) return { newlyCompleted: false, changed: false };
+  return addMissionProgress(mission, master, scoreValue(score64(value) - score64(mission.Progress)), now);
 }
 
-function addMissionProgress(mission: Decoded, master: Decoded, amount: number, now: number) {
+function addMissionProgress(mission: Decoded, master: Decoded, amount: LiveInteger, now: number) {
   if (!missionCanProgress(mission)) return { newlyCompleted: false, changed: false };
-  const progress = Number(mission.Progress ?? 0);
-  const current = Number(mission.CurrentThreshold ?? 0);
-  if (progress < 0 || current <= 0) {
-    throw new Error(`mission ${String(mission.MissionId)} has invalid user progress`);
-  }
-  const thresholds = (Array.isArray(master.Progresses) ? (master.Progresses as Decoded[]) : []).map((p) =>
-    Number(p.Threshold ?? 0),
-  );
-  const maxThreshold = Math.max(0, ...thresholds);
-  if (!thresholds.includes(current) || maxThreshold <= 0) {
+  const progress = score64(mission.Progress);
+  const current = score64(mission.CurrentThreshold);
+  if (current === 0n) throw new Error(`mission ${String(mission.MissionId)} has invalid user progress`);
+  const thresholds = (Array.isArray(master.Progresses) ? master.Progresses as Decoded[] : []).map(p => score64(p.Threshold));
+  if (!thresholds.includes(current)) {
     throw new Error(`mission ${String(mission.MissionId)} user threshold is absent from master data`);
   }
+  const maximum = thresholds.reduce((a, b) => a > b ? a : b, 0n);
+  const total = progress + score64(amount);
+  const reached = total >= current;
   const oldStatus = Number(mission.StatusType ?? 0);
-  mission.Progress = Math.min(maxThreshold, progress + amount);
+  mission.Progress = scoreValue(total < maximum ? total : maximum);
   mission.LastUpdateTime = now;
-  if (oldStatus === MISSION_STATUS_CLEAR && Number(mission.Progress) >= current) {
-    mission.StatusType = MISSION_STATUS_NOT_RECEIVED;
-  }
-  return { newlyCompleted: oldStatus === MISSION_STATUS_PROGRESS && Number(mission.Progress) >= current, changed: true };
+  if (oldStatus === MISSION_STATUS_CLEAR && reached) mission.StatusType = MISSION_STATUS_NOT_RECEIVED;
+  return { newlyCompleted: oldStatus === MISSION_STATUS_PROGRESS && reached, changed: true };
 }
 
 function missionCanProgress(mission: Decoded): boolean {

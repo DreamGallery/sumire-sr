@@ -13,10 +13,10 @@ import {
   PhotoAbilityType,
   SkillCategoryType,
   StatusEffectType,
-} from './enums.ts';
+} from '../enums.ts';
 import type { Simulation, Actor } from './engine.ts';
 import type { EffectSpec, SkillState } from './compile.ts';
-import { n } from './util.ts';
+import { n } from '../util.ts';
 
 /** Authored low-fan catch-up curve; neither coefficient is an official datum. */
 export const lowFanPowerMaximumBonus = 0.8;

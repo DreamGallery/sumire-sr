@@ -1,9 +1,11 @@
 import { eq } from 'drizzle-orm';
 import { register, type RpcContext } from './handlers.ts';
 import { db } from '../db/client.ts';
-import { withPlayerTx } from '../db/tx.ts';
+import { withPlayerTx, type Executor } from '../db/tx.ts';
 import { players, playerEntities } from '../db/schema.ts';
-import { allocateDeckNumber, deleteDeck, saveDeck } from './playerState.ts';
+import { allocateDeckNumber, deleteDeck, listElements, saveDeck } from './playerState.ts';
+import { accessoryFitsCharacter, photoFitsCharacter } from '../live/equipment.ts';
+import { getAccessory, listCardsByIds } from '../master/index.ts';
 import { GRPC_STATUS, RpcError } from './errors.ts';
 import { decodeMessage, msgRegistry, Reader, type Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 
@@ -41,6 +43,27 @@ export function validateDeckPositions(positions: Decoded[]): string | null {
     }
   }
   return null;
+}
+
+async function validateEquipmentWearers(playerId: string, positions: Decoded[], tx: Executor): Promise<void> {
+  const equipped = positions.filter(p => p.CardId && (p.PhotoIds?.length || p.Part1AccessoryId || p.Part2AccessoryId));
+  if (!equipped.length) return;
+  const cards = await listCardsByIds(equipped.map(p => String(p.CardId)));
+  const photos = equipped.some(p => p.PhotoIds?.length) ? await listElements(playerId, 'Photos', tx) : [];
+  const allowedByPhoto = new Map(photos.map(p => [p.PhotoId, p.CharacterIds as string[] | undefined]));
+  for (const p of equipped) {
+    const wearer = cards.find(c => c.Id === p.CardId)?.CharacterId ?? '';
+    for (const id of p.PhotoIds ?? []) {
+      if (!photoFitsCharacter(wearer, allowedByPhoto.get(id))) {
+        throw new RpcError('photo is not equipable by this idol', GRPC_STATUS.INVALID_ARGUMENT);
+      }
+    }
+    for (const id of [p.Part1AccessoryId, p.Part2AccessoryId]) {
+      if (id && !accessoryFitsCharacter(wearer, (await getAccessory(String(id)))?.CharacterId)) {
+        throw new RpcError('accessory cannot be equipped by this card', GRPC_STATUS.INVALID_ARGUMENT);
+      }
+    }
+  }
 }
 
 /**
@@ -91,6 +114,7 @@ export async function saveDeckRequest(ctx: RpcContext, req: Decoded): Promise<De
   if (invalid) throw new RpcError(invalid, GRPC_STATUS.INVALID_ARGUMENT);
 
   const { number, name, user, removed } = await withPlayerTx(pl.id, async (tx) => {
+    await validateEquipmentWearers(pl.id, positions, tx);
     const alloc = requested === 0 ? await allocateDeckNumber(pl.id, tx) : { number: requested, user: null };
     // The client normally sends the name; the reference server falls back to
     // this one when it is empty.

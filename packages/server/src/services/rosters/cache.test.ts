@@ -3,6 +3,9 @@
 //
 //   node --test src/services/rosters/cache.test.ts
 import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { beforeEach } from 'node:test';
 import { npcRosters, type NpcRoster } from '../../live/data/npcRosters.ts';
 import {
@@ -51,6 +54,24 @@ test('seeding inserts every checked-in roster and is idempotent', async () => {
   await initRosterCache({ store });
   assert.equal((await store.listRosters()).length, ROSTER_COUNT);
   assert.equal(listRosterIds().length, ROSTER_COUNT);
+});
+
+test('a local seed adds tower opponents and preserves edited rosters on restart', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sumire-rosters-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seedFile = join(dir, 'npc-rosters.json');
+  const store = memoryRosterStore();
+  await initRosterCache({ store, seedFile });
+  const roster = validRoster();
+  await writeFile(seedFile, JSON.stringify({ 'group-floor': roster }));
+  await initRosterCache({ store, seedFile });
+  assert.deepEqual(rosterById('group-floor'), roster);
+  await saveNpcRoster('group-floor', { ...roster, Name: 'edited' }, 'tester');
+  await initRosterCache({ store, seedFile });
+  assert.equal(rosterById('group-floor')?.Name, 'edited');
+  await writeFile(seedFile, JSON.stringify({ 'bad-floor': { ...roster, Cards: [] } }));
+  await assert.rejects(initRosterCache({ store, seedFile }), NpcRosterValidationError);
+  assert.equal(rosterById('bad-floor'), undefined);
 });
 
 test('a DB row overrides the checked-in roster', async () => {

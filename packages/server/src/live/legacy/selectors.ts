@@ -6,40 +6,15 @@
 //
 // Skill triggers, target selection and lane helpers shared by the engine.
 
-import { AttributeType, MusicChartType, SkillCategoryType, SkillTargetType, SkillTriggerType, StatusEffectType } from './enums.ts';
+import { AttributeType, MusicChartType, SkillCategoryType, SkillTargetType, SkillTriggerType, StatusEffectType } from '../enums.ts';
+import { lanesAreNeighbors } from '../lanes.ts';
 import type { Actor, Simulation } from './engine.ts';
 import type { TargetSpec, TriggerSpec } from './compile.ts';
-import { n, snakeName, trimPrefix } from './util.ts';
+import { n, snakeName } from '../util.ts';
+import { trimPrefix } from './util.ts';
 
 export function lanePriority(position: number): number {
   return position - 1;
-}
-
-/**
- * Official positions are center-first, not left-to-right: 4, 2, 1, 3, 5.
- * Target and tie priority still follows the official numeric lane number.
- */
-export function laneVisualIndex(position: number): number {
-  switch (position) {
-    case 4:
-      return 0;
-    case 2:
-      return 1;
-    case 1:
-      return 2;
-    case 3:
-      return 3;
-    case 5:
-      return 4;
-    default:
-      return -1;
-  }
-}
-
-export function lanesAreNeighbors(a: number, b: number): boolean {
-  const left = laneVisualIndex(a);
-  const right = laneVisualIndex(b);
-  return left >= 0 && right >= 0 && (left === right - 1 || left === right + 1);
 }
 
 export function actorBefore(a: Actor, b: Actor): boolean {

@@ -1,3 +1,4 @@
+import { scoreValue } from '../../live/score64.ts';
 // Per-player Race state. The whole slice is a JSON singleton in
 // `player_entities` (`RaceState:<raceId>`), so a new field needs no migration;
 // race decks saved by older builds live in a second singleton
@@ -30,7 +31,7 @@ export interface RaceState {
   totalClearPanelCount: number;
   /** A VENUS (live) panel was reached and its quest is pending. */
   pendingVenus: boolean;
-  currentLivePanelScore: number;
+  currentLivePanelScore: number | string;
   /** liveBonusId → highest purchased level. */
   liveBonuses: Record<string, number>;
   /** Race medals spent on live bonuses so far; refunded by `Race:ResetLiveBonus`. */
@@ -46,7 +47,7 @@ export interface RaceState {
    */
   areaQuestTierReachedAt: RaceAreaQuestTierReachedAt;
   /** raceQuestId → difficultyNumber → highest score. */
-  areaQuestHighScore: Record<string, Record<string, number>>;
+  areaQuestHighScore: Record<string, Record<string, number | string>>;
   /** Last `Race:ReceiveActivityLesson` (epoch ms); 0 before the first call. */
   lastActivityReceiveMs: number;
   /**
@@ -149,7 +150,7 @@ export function normalizeRaceState(raw: Decoded | null): RaceState {
   state.loopCount = num(raw.loopCount);
   state.totalClearPanelCount = num(raw.totalClearPanelCount);
   state.pendingVenus = raw.pendingVenus === true;
-  state.currentLivePanelScore = num(raw.currentLivePanelScore);
+  state.currentLivePanelScore = scoreValue(raw.currentLivePanelScore);
   state.liveBonuses = numRecord(raw.liveBonuses);
   state.medalsSpentOnBonuses = num(raw.medalsSpentOnBonuses);
   state.cardCoolTimes = numRecord(raw.cardCoolTimes);
@@ -189,7 +190,8 @@ export function normalizeRaceState(raw: Decoded | null): RaceState {
     for (const [questId, scores] of Object.entries(
       raw.areaQuestHighScore as Record<string, unknown>,
     )) {
-      state.areaQuestHighScore[questId] = numRecord(scores);
+      state.areaQuestHighScore[questId] = Object.fromEntries(Object.entries((scores ?? {}) as Record<string, unknown>)
+        .map(([difficulty, score]) => [difficulty, scoreValue(score)]));
     }
   }
   return state;

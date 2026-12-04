@@ -18,39 +18,13 @@ import {
   SkillTriggerType,
   StatusEffectType,
   enumName,
-} from './enums.ts';
-import type { Input } from './input.ts';
+} from '../enums.ts';
+import type { Input } from '../input.ts';
 import { conditionalStatusCoefficient } from './scoring.ts';
-import { statusEfficacy, statusID, statusNames } from './statusNames.ts';
-import type { LiveDeckCardSkill, Skill, SkillEfficacy, SkillLevel } from './types.ts';
-import {
-  hasPrefix,
-  join,
-  n,
-  nonnegativeInt32,
-  snakeName,
-  split,
-  splitN2,
-  trimPrefix,
-  trimSuffix,
-} from './util.ts';
-
-/** Identifies the exact definition that must be implemented. */
-export class UnsupportedError extends Error {
-  readonly definition: string;
-  readonly reason: string;
-
-  constructor(definition: string, reason: string) {
-    super(`unsupported live definition ${JSON.stringify(definition)}: ${reason}`);
-    this.name = 'UnsupportedError';
-    this.definition = definition;
-    this.reason = reason;
-  }
-}
-
-export function unsupported(id: string, reason: string): UnsupportedError {
-  return new UnsupportedError(id, reason);
-}
+import { statusEfficacy, statusID, statusNames, unsupported } from '../skillDefinitions.ts';
+import type { LiveDeckCardSkill, Skill, SkillEfficacy, SkillLevel } from '../types.ts';
+import { n, snakeName } from '../util.ts';
+import { hasPrefix, join, nonnegativeInt32, split, splitN2, trimPrefix, trimSuffix } from './util.ts';
 
 export interface TriggerSpec {
   id: string;
@@ -282,6 +256,24 @@ export function compileTarget(input: Input, id: string): TargetSpec {
   return t;
 }
 
+function statusDuration(id: string, master: SkillEfficacy): number {
+  const [, params] = splitN2(id, `-${master.SkillTargetId}-`);
+  if (params !== undefined) {
+    const [beats, variant] = splitN2(params, '-');
+    if (variant === undefined || (/^[0-9]+$/.test(variant) && Number(variant) <= 0xffffffff)) {
+      return nonnegativeInt(id, beats);
+    }
+  }
+  // Older IDs can name a different target. The master description supplies the duration.
+  const description = master.Description ?? '';
+  const open = description.lastIndexOf('[');
+  const suffix = 'ビート]';
+  if (open >= 0 && description.endsWith(suffix)) {
+    return nonnegativeInt(id, description.slice(open + 1, -suffix.length));
+  }
+  throw unsupported(id, 'missing status duration');
+}
+
 export function compileEffect(input: Input, id: string, triggerID: string): EffectSpec {
   const e = emptyEffectSpec(id);
   const m = input.Efficacies.get(id);
@@ -300,10 +292,7 @@ export function compileEffect(input: Input, id: string, triggerID: string): Effe
   if (status !== undefined && status !== StatusEffectType.Unknown) {
     e.status = status;
     if (targetID === '') throw unsupported(id, 'status effect without target');
-    const targetParts = splitN2(body, targetID);
-    if (targetParts.length !== 2) throw unsupported(id, 'target ID absent from efficacy encoding');
-    const duration = trimPrefix(targetParts[1], '-');
-    e.duration = nonnegativeInt(id, duration);
+    e.duration = statusDuration(id, m);
     if (e.duration < 1) throw unsupported(id, 'nonpositive status duration');
     if (e.grade === 0) e.grade = 1;
     if (e.cap === 0) e.cap = e.grade;
@@ -418,41 +407,6 @@ export function compileEffect(input: Input, id: string, triggerID: string): Effe
   return e;
 }
 
-/**
- * Lets adapters resolve destination status caps without duplicating the encoded
- * master-ID parser or loading all efficacies.
- */
-export function conversionStatusEfficacyType(row: SkillEfficacy): {
-  typ: number;
-  matched: boolean;
-  error?: UnsupportedError;
-} {
-  if (row === null || n(row.Type) !== SkillEfficacyType.StatusEffectChange) {
-    return { typ: SkillEfficacyType.Unknown, matched: false };
-  }
-  const targetID = row.SkillTargetId ?? '';
-  const id = row.Id ?? '';
-  const prefix = 'ef-status_effect_change-' + targetID + '-';
-  if (targetID === '' || !hasPrefix(id, prefix)) {
-    return { typ: SkillEfficacyType.Unknown, matched: true, error: unsupported(id, 'status change shape') };
-  }
-  const parts = split(trimPrefix(id, prefix), '-');
-  if (parts.length !== 2) {
-    return { typ: SkillEfficacyType.Unknown, matched: true, error: unsupported(id, 'status change shape') };
-  }
-  let status: number;
-  try {
-    status = statusID(parts[1]);
-  } catch {
-    return { typ: SkillEfficacyType.Unknown, matched: true, error: unsupported(id, 'unknown status name') };
-  }
-  const typ = statusEfficacy(status);
-  if (typ === SkillEfficacyType.Unknown) {
-    return { typ, matched: true, error: unsupported(id, 'unknown destination efficacy') };
-  }
-  return { typ, matched: true };
-}
-
 export function compileSkill(input: Input, ref: LiveDeckCardSkill): SkillState {
   if (ref === null || ref === undefined || n(ref.Index) < 1 || n(ref.SkillLevel) < 1) {
     throw unsupported('skill', 'invalid learned skill reference');
@@ -473,7 +427,7 @@ export function compileSkill(input: Input, ref: LiveDeckCardSkill): SkillState {
     }
   }
   if (level === undefined) throw unsupported(skillID, 'missing learned level');
-  if (n(level.Stamina) < 0 || n(level.StaminaPermil) < 0 || n(level.CoolTime) < 0 || n(level.LimitCount) < 0 || n(level.ProbabilityPermil) < 0 || n(level.ProbabilityPermil) > 1000) {
+  if (n(level.Stamina) < 0 || n(level.StaminaPermil) < 0 || n(level.CoolTime) < 0 || n(level.LimitCount) < 0 || n(level.ProbabilityPermil) < 0) {
     throw unsupported(skillID, 'invalid skill costs or probability');
   }
   const trigger = compileTrigger(input, level.TriggerId ?? '');

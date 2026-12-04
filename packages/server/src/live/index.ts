@@ -7,10 +7,9 @@
 // Pure: no database, no HTTP, no filesystem. The caller supplies master rows,
 // player card data and a seed; the result is a protobuf-shaped LiveResult.
 
-export { RULESET_VERSION } from './input.ts';
-export type { CardData, Input, StrengthModifier } from './input.ts';
+export type { CardData, Input, PreparedLiveInput, StrengthModifier } from './input.ts';
 
-export { simulate, Simulation, emptyCardData } from './engine.ts';
+export { simulate, Simulation, emptyCardData, RULESET_VERSION } from './legacy/engine.ts';
 export {
   NPCBalance,
   NPCRoster,
@@ -20,8 +19,8 @@ export {
   ExtraCharacterIDs,
 } from './preparation.ts';
 export type { NPCBonuses } from './preparation.ts';
-export { beatScoreCoefficientPermil } from './beatCoefficient.ts';
-export { statusCoefficient } from './status.ts';
+export { beatScoreCoefficientPermil } from './legacy/beatCoefficient.ts';
+export { statusCoefficient } from './legacy/status.ts';
 export { newRand, PCG, Rand } from './pcg.ts';
 export { npcBalance } from './data/npcBalance.ts';
 export { npcRosters } from './data/npcRosters.ts';

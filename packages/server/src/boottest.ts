@@ -68,6 +68,7 @@ for (const name of SLICE16_DYNAMIC) DYNAMIC.add(name);
 const QUEST_DYNAMIC = [
   'Quest:Start', 'Quest:Top', 'Quest:ListMain', 'Quest:ListAsset',
   'Quest:ListLatestClear', 'Quest:GetLatestClearLiveResult',
+  'Quest:TowerTop', 'Quest:ListTower', 'Quest:ListTowerRanking',
 ];
 for (const name of QUEST_DYNAMIC) DYNAMIC.add(name);
 const ACTIVITY_DYNAMIC = ['Activity:PromoteLesson'];

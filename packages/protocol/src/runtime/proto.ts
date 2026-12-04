@@ -331,7 +331,9 @@ function parseKey(k: string, shape: FieldShape): any {
   return k;
 }
 
-export function encodeMessage(shape: MessageShape, v: Decoded, w: Writer, includeUnknown = true) {
+export function encodeMessage(
+  shape: MessageShape, v: Decoded, w: Writer, includeUnknown = true, preserveDefaults?: ReadonlySet<string>,
+) {
   // protobuf encodes fields in ascending field-number order
   const fields = [...shape.fields].sort((a, b) => a.number! - b.number!);
   for (const f of fields) {
@@ -366,7 +368,7 @@ export function encodeMessage(shape: MessageShape, v: Decoded, w: Writer, includ
       }
       continue;
     }
-    if (isDefaultScalar(f, val)) continue;
+    if (isDefaultScalar(f, val) && !preserveDefaults?.has(f.name!)) continue;
     w.writeTag(f.number!, wireOf(f));
     writeValue(f, w, val);
   }

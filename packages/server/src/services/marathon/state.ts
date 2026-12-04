@@ -13,7 +13,7 @@ import { RAID_STAMINA_DEFAULTS } from './eventInfo.ts';
 
 export interface MarathonDifficultyState {
   cleared: boolean;
-  highestScore: number;
+  highestScore: number | string;
   rankType: number;
   plus: number;
 }

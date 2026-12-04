@@ -4,17 +4,18 @@
 // Run with `npm run test:quest` against a database with master data seeded and
 // the capture corpus available ($DATABASE_URL + $SUMIRE_DATA_DIR/captures).
 
+import { isDeepStrictEqual } from 'node:util';
 import { and, eq, inArray } from 'drizzle-orm';
 import { requireData } from './testing/requireData.ts';
 import { decodeMessage, encodeMessage, msgRegistry, Reader, Writer } from '@sumire-sr/protocol/runtime/proto.ts';
 import '@sumire-sr/protocol/gen/registry.ts';
 import { endpoints } from '@sumire-sr/protocol/gen/endpoints.ts';
 import { db } from './db/client.ts';
-import { accounts, players, playerEntities, playerLessonProgress } from './db/schema.ts';
+import { accounts, failedLiveReports, players, playerEntities, playerLessonProgress } from './db/schema.ts';
 import { masterQuest } from './db/masterSchema.ts';
 import { mintToken } from './auth/jwt.ts';
 import { getCorpusResponse } from './services/replay/corpus.ts';
-import { listElements, loadOrSeed, removeElements } from './services/playerState.ts';
+import { listElements, loadOrSeed, putElements, removeElements } from './services/playerState.ts';
 import { dispatchRpc } from './services/router.ts';
 import './services/all.ts';
 
@@ -67,6 +68,17 @@ if (!templateBytes || !templateShape) {
 }
 const seedTemplate = decodeMessage(templateShape, new Reader(Uint8Array.from(templateBytes)));
 await loadOrSeed(SERVER_USER_ID, seedTemplate);
+
+await db.transaction(async tx => {
+  const zero = { CharacterId: 'questtest-zero-audience', AudienceCandidateAmount: 0 };
+  const absent = { CharacterId: 'questtest-missing-audience' };
+  await putElements(SERVER_USER_ID, 'Characters', [zero, absent], tx);
+  const characters = await listElements(SERVER_USER_ID, 'Characters', tx);
+  check('quest: the stored Battle audience distinguishes zero from omission',
+    characters.some(c => c.CharacterId === zero.CharacterId && c.AudienceCandidateAmount === 0) &&
+    characters.some(c => c.CharacterId === absent.CharacterId && c.AudienceCandidateAmount === undefined));
+  await removeElements(SERVER_USER_ID, 'Characters', [zero, absent], tx);
+});
 
 const questToken = mintToken({ sub: TEST_ACCOUNT_ID, seedId: TEST_PUBLIC_USER_ID });
 const questAuth = {
@@ -150,11 +162,43 @@ check(
   firstMainArea?.Quests?.[0]?.QuestId === 'qt-main-1-001-01' && Boolean(firstMainArea?.Quests?.[0]?.IsPlayable),
 );
 
+const towerTop = await questRpc('TowerTop');
+const towerList = await questRpc('ListTower');
+check('Quest:TowerTop and ListTower expose the same ordinary tower', Boolean(towerList.Area?.AreaId) &&
+  towerTop.TowerArea?.Area?.AreaId === towerList.Area.AreaId);
+check('Quest:TowerTop reports the current floor', Boolean(towerTop.TowerArea?.CurrentTowerQuestId));
+for (const tower of [towerTop.TowerArea, ...(towerTop.SubTowerAreas ?? [])]) {
+  const board = await questRpc('ListTowerRanking', { AreaId: tower.Area.AreaId });
+  check('Quest:ListTowerRanking counts all floors', board.TotalQuestNum >= tower.Area.Quests.length);
+  check('Quest:ListTowerRanking has no rank for a player without clears', !board.SelfHighestRank && !board.SelfQuestId);
+}
+
+// A loss reuses its full report until the first failure expires. Restore the real
+// threshold before testing the clear and reward paths on this same challenge.
+try {
+  await db.update(masterQuest).set({ ClearScore: Number.MAX_SAFE_INTEGER }).where(eq(masterQuest.Id, liveQuest.Id));
+  const failedRuns = await Promise.all([questStart(liveQuest.Id), questStart(liveQuest.Id)]);
+  check('Quest:Start concurrent failures return the same full live', !failedRuns[0].Result.Cleared
+    && isDeepStrictEqual(failedRuns[0].Result, failedRuns[1].Result));
+  const forPlayer = eq(failedLiveReports.playerId, SERVER_USER_ID);
+  const rows = await db.select({ expiry: failedLiveReports.expiresAt }).from(failedLiveReports).where(forPlayer);
+  check('Quest:Start retains one failure for the deck', rows.length === 1);
+  const retry = await questStart(liveQuest.Id);
+  const [cached] = await db.select({ expiry: failedLiveReports.expiresAt }).from(failedLiveReports).where(forPlayer);
+  check('Quest:Start retries keep the first expiry', isDeepStrictEqual(failedRuns[0].Result, retry.Result)
+    && cached?.expiry.getTime() === rows[0]?.expiry.getTime());
+} finally {
+  await db.update(masterQuest).set({ ClearScore: liveQuest.ClearScore }).where(eq(masterQuest.Id, liveQuest.Id));
+}
+
 const managerBeforeQuest = await managerRow();
 // The seeded account may already own every quest song; drop this one so the
 // unlock path is observable.
 await removeElements(SERVER_USER_ID, 'Musics', [{ MusicId: liveQuest.MusicId }]);
 const firstQuestStart = await questStart('qt-main-1-001-01');
+check('Quest:Start preserves failures with other scoring inputs after a win',
+  (await db.select({ expiry: failedLiveReports.expiresAt }).from(failedLiveReports)
+    .where(eq(failedLiveReports.playerId, SERVER_USER_ID))).length === 1);
 check('Quest:Start clears the first main quest', Number(firstQuestStart.Result?.Cleared) === 1);
 check('Quest:Start returns a positive live score', Number(firstQuestStart.Result?.UserInfos?.[0]?.UserResult?.Score ?? 0) > 0);
 check('Quest:Start returns rank patterns', (firstQuestStart.RankPatterns ?? []).length === 3);

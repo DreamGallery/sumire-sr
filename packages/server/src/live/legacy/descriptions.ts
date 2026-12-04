@@ -8,12 +8,18 @@
 // private-server explanations of the actual trace, not reproduced official prose.
 // Logging reads existing outcomes and never rolls RNG or re-evaluates effects.
 
-import { SkillEfficacyType, SkillFailureType, StatusEffectType } from './enums.ts';
+import { SkillEfficacyType, SkillFailureType, StatusEffectType, enumName } from '../enums.ts';
 import type { Actor, Simulation } from './engine.ts';
 import type { SkillState } from './compile.ts';
-import type { LiveLogDescription, LiveSkill, LiveSkillFailure } from './types.ts';
-import { enumString } from './statusNames.ts';
-import { hasPrefix, n, s } from './util.ts';
+import type { LiveLogDescription, LiveSkill, LiveSkillFailure } from '../types.ts';
+import { n, s } from '../util.ts';
+import { hasPrefix } from './util.ts';
+
+/** go: enum String() text, e.g. 'StatusEffectType_ScoreUp', for log messages. */
+function enumString(table: Record<string, number>, prefix: string, value: number): string {
+  const name = enumName(table, value);
+  return name === undefined ? String(value) : prefix + name;
+}
 
 function failureLabel(reason: number): string {
   switch (reason) {

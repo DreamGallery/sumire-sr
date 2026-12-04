@@ -8,11 +8,11 @@
 // strengths are suspended with their remaining lifetime until its next A/SP
 // opportunity, including a transferred chance received from another lane.
 
-import { SkillCategoryType, SkillEfficacyType } from './enums.ts';
+import { SkillCategoryType, SkillEfficacyType } from '../enums.ts';
 import type { Actor, Simulation } from './engine.ts';
 import type { EffectSpec, SkillState } from './compile.ts';
 import type { StatusInstance } from './status.ts';
-import { n } from './util.ts';
+import { n } from '../util.ts';
 
 export interface StatusMigration {
   category: number;

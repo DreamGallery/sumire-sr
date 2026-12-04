@@ -10,6 +10,7 @@
  * Like the event registry, the Drizzle store is only imported by callers, so
  * importing this module never opens a DB connection.
  */
+import { readFile } from 'node:fs/promises';
 import { npcRosters, type NpcRoster, type NpcRosterCard } from '../../live/data/npcRosters.ts';
 import { compiledEvents } from '../events/registry.ts';
 import { isValidAdminId } from '../ids.ts';
@@ -51,11 +52,33 @@ function reloadRosterCache(): Promise<void> {
  * Seed the store with every checked-in roster (insert-only), then load all rows
  * into the cache and mark it loaded.
  */
-export async function initRosterCache(opts: { store: RosterStore }): Promise<void> {
+export async function initRosterCache(opts: { store: RosterStore; seedFile?: string }): Promise<void> {
   store = opts.store;
-  await store.insertMissing(npcRosters, 'seed');
+  const extra = opts.seedFile ? await readRosterSeed(opts.seedFile) : {};
+  await store.insertMissing({ ...npcRosters, ...extra }, 'seed');
   await reloadRosterCache();
   loaded = true;
+}
+
+/** Optional rosters supplied with the local data tree, keyed by quest or event roster id. */
+async function readRosterSeed(path: string): Promise<Record<string, NpcRoster>> {
+  let raw: string;
+  try {
+    raw = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+  const seed: unknown = JSON.parse(raw);
+  if (!seed || typeof seed !== 'object' || Array.isArray(seed)) throw new Error('Expected a roster id map');
+  for (const [id, roster] of Object.entries(seed)) {
+    if (!isValidRosterId(id) || !roster || typeof roster !== 'object') {
+      throw new Error(`Invalid roster entry: ${id}`);
+    }
+    const errors = validateNpcRoster(roster);
+    if (errors.length) throw new NpcRosterValidationError(id, errors);
+  }
+  return seed as Record<string, NpcRoster>;
 }
 
 /** True once `initRosterCache` has completed at least once. */

@@ -22,7 +22,7 @@ import type {
 import type { CardData } from './input.ts';
 import { npcBalance } from './data/npcBalance.ts';
 import { rosterById } from '../services/rosters/cache.ts';
-import { lanesAreNeighbors } from './selectors.ts';
+import { lanesAreNeighbors } from './lanes.ts';
 import { n, s } from './util.ts';
 
 export interface NPCBonuses {

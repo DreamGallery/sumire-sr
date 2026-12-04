@@ -26,8 +26,8 @@ import { unlockLiveMusic } from '../liveMusic.ts';
 import { MissionType, advanceUserMissions } from '../missionProgress.ts';
 import { listElements } from '../playerState.ts';
 import { compactUpdated, pushUpdated, questStartRankPatterns, withQuestPlayer } from '../quest.ts';
-import { maxActorSkills, simulate } from '../../live/engine.ts';
-import type { Input } from '../../live/input.ts';
+import { maxActorSkills } from '../../live/input.ts';
+import { simulate } from '../../live/legacy/engine.ts';
 import type { LiveResult } from '../../live/types.ts';
 import { marathonConfig, marathonWindowFor } from './catalog.ts';
 import { buildDeckInfo, type QuestRow } from './deck.ts';
@@ -262,7 +262,7 @@ async function runRaidLive(args: {
     );
   }
 
-  const result = simulate(input as Input) as LiveResult;
+  const result = simulate(input);
   const playerResult = result.UserInfos?.[0]?.UserResult;
   if (!playerResult) throw new Error('raid live produced no player result');
   const score = n(playerResult.Score);

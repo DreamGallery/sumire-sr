@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PhotoAbilityType } from '../../live/enums.ts';
-import { maxActorSkills } from '../../live/engine.ts';
+import { maxActorSkills } from '../../live/input.ts';
 import type { LiveDeckCardSkill } from '../../live/types.ts';
 import { BONUS_SKILL_MARATHON_INDEX_BASE, addBonusSkillPassives, addLiveDeckBonuses } from '../liveInput.ts';
 import {

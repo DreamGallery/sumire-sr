@@ -26,6 +26,7 @@ services:
     environment:
       DATABASE_URL: postgres://idoly:${POSTGRES_PASSWORD:-idoly_dev_pw}@postgres:5432/idoly
       SUMIRE_PROFILE: ${SUMIRE_PROFILE:-sandbox}
+      SUMIRE_LIVE_ENGINE: ${SUMIRE_LIVE_ENGINE:-legacy}
       SUMIRE_DATA_DIR: /data
       WIRE_SEC_KEY: ${WIRE_SEC_KEY:-}
       JWT_PRIVATE_KEY_PATH: /workspace/keys/jwt-private.pem

@@ -12,6 +12,8 @@ import {
   primaryKey,
 } from 'drizzle-orm/pg-core';
 import type { NpcRosterCard } from '../live/data/npcRosters.ts';
+import type { LiveResult } from '../live/types.ts';
+import type { LiveInteger } from '../live/score64.ts';
 
 export type RaidLiveCardInfo = {
   Position: number;
@@ -219,6 +221,21 @@ export const playerEntities = pgTable(
   (t) => [
     uniqueIndex('player_entities_player_kind_ordinal_idx').on(t.playerId, t.kind, t.ordinal),
     index('player_entities_player_kind_idx').on(t.playerId, t.kind),
+  ],
+);
+
+export const failedLiveReports = pgTable(
+  'failed_live_reports',
+  {
+    playerId: text('player_id').notNull().references(() => players.id, { onDelete: 'cascade' }),
+    challenge: text('challenge').notNull(),
+    formation: text('formation').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    report: jsonb('report').$type<LiveResult<LiveInteger>>().notNull(),
+  },
+  t => [
+    primaryKey({ columns: [t.playerId, t.challenge, t.formation] }),
+    index('failed_live_reports_player_expiry_idx').on(t.playerId, t.expiresAt),
   ],
 );
 
