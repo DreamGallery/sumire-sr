@@ -11,12 +11,14 @@ import { decodeMessage, encodeMessage, msgRegistry, Reader, Writer } from '@sumi
 import '@sumire-sr/protocol/gen/registry.ts';
 import { endpoints } from '@sumire-sr/protocol/gen/endpoints.ts';
 import { db } from './db/client.ts';
-import { accounts, failedLiveReports, players, playerEntities, playerLessonProgress } from './db/schema.ts';
+import { accounts, failedLiveReports, players, playerEntities, playerLessonProgress, playerSalary } from './db/schema.ts';
 import { masterQuest } from './db/masterSchema.ts';
 import { mintToken } from './auth/jwt.ts';
 import { getCorpusResponse } from './services/replay/corpus.ts';
 import { listElements, loadOrSeed, putElements, removeElements } from './services/playerState.ts';
 import { dispatchRpc } from './services/router.ts';
+import { getItemAmount, grantItem } from './services/inventory.ts';
+import { getArea, listItemsByType } from './master/index.ts';
 import './services/all.ts';
 
 const { listQuestsByArea } = await import('./master/index.ts');
@@ -42,6 +44,7 @@ function check(label: string, cond: boolean) {
 // `User:Get` corpus template (the same seeding the real handler performs).
 await db.delete(playerEntities).where(eq(playerEntities.playerId, SERVER_USER_ID));
 await db.delete(playerLessonProgress).where(eq(playerLessonProgress.playerId, SERVER_USER_ID));
+await db.delete(playerSalary).where(eq(playerSalary.playerId, SERVER_USER_ID));
 await db.delete(players).where(eq(players.id, SERVER_USER_ID));
 await db.delete(accounts).where(eq(accounts.firebaseUid, TEST_UID));
 await db.insert(accounts).values({
@@ -147,6 +150,10 @@ await db
   .where(and(eq(playerEntities.playerId, SERVER_USER_ID), eq(playerEntities.kind, 'Quests')));
 
 const questTop = await questRpc('Top');
+const daily = await questRpc('ListDaily');
+const contest = await questRpc('ListContest');
+check('Quest:ListDaily agrees with Top', isDeepStrictEqual(daily.Areas, questTop.DailyAreas));
+check('Quest:ListContest agrees with Top', isDeepStrictEqual(contest.Area, questTop.ContestArea));
 const questMain = await questRpc('ListMain');
 const mainGroups = questMain.AreaGroups ?? [];
 const firstMainArea = mainGroups[0]?.Areas?.[0];
@@ -296,6 +303,65 @@ if (lastQuestId !== '') {
 
 for (const row of originalQuestClearScores) {
   await db.update(masterQuest).set({ ClearScore: row.ClearScore }).where(eq(masterQuest.Id, row.Id));
+}
+
+// Give the fixture the first contest unlock and enough tickets for two clears.
+const gate = await getArea('area-main-004');
+await putElements(SERVER_USER_ID, 'Areas', [{
+  AreaId: gate!.Id, ClearQuestCount: (gate!.QuestIds as string[]).length, LastClearedTime: Date.now(),
+}]);
+const contestId = (await questRpc('ListContest')).Area.Quests[0].QuestId;
+const [ticket] = await listItemsByType(2004);
+await grantItem(SERVER_USER_ID, ticket.Id, 2);
+const passes = await getItemAmount(SERVER_USER_ID, ticket.Id);
+const first = await questStart(contestId);
+const second = await questStart(contestId);
+check('Contest clears consume tickets', first.Result.Cleared && second.Result.Cleared &&
+  await getItemAmount(SERVER_USER_ID, ticket.Id) === passes - 2);
+const best = BigInt(first.HighestScore) >= BigInt(second.HighestScore) ? first : second;
+const ranking = await questRpc('ListContestRanking', { QuestId: contestId });
+const ranked = ranking.Ranks?.find((row: any) => row.UserId === TEST_PUBLIC_USER_ID);
+check('Contest places are compared to the previous attempt', !first.HighestRank && second.HighestRank > 0);
+check('Contest ranking and replay flag reflect the highest clear', ranking.SelfScore === best.HighestScore &&
+  ranking.SelfHighestRank === ranked?.Rank && ranked?.Score === best.HighestScore &&
+  ranked.Cards?.length === 5 && ranked.IsLiveResultDetailAvailable);
+const replayRequest = { QuestId: contestId, UserId: TEST_PUBLIC_USER_ID, IsDetail: true };
+const record = await questRpc('GetRankingLiveResult', replayRequest);
+const latest = await questRpc('GetLatestClearLiveResult', replayRequest);
+check('Contest ranking replays the best score with its original thresholds', isDeepStrictEqual(record.Result, best.Result) &&
+  isDeepStrictEqual(record.RankPatterns, best.RankPatterns) && record.RankPatterns.length === 104);
+check('Latest clear still replays the most recent attempt', isDeepStrictEqual(latest.Result, second.Result));
+const listed = (await questRpc('ListLatestClear', { QuestId: contestId })).Clears[0];
+check('Latest clear displays the most recent grade, including S+ steps',
+  listed.Score === second.Result.UserInfos[0].UserResult.Score &&
+  listed.RankType === second.RankType && (listed.Plus ?? 0) === (second.RankPlus ?? 0));
+check('Contest placement rewards are not granted twice for the same place',
+  ranking.SelfHighestRank !== second.HighestRank || !second.Reward?.AchievedRankRewards?.length);
+
+// Test a rollover directly through Start, before opening the catalog again.
+const dailyGate = await getArea('area-main-005');
+await putElements(SERVER_USER_ID, 'Areas', [{
+  AreaId: dailyGate!.Id, ClearQuestCount: (dailyGate!.QuestIds as string[]).length, LastClearedTime: Date.now(),
+}]);
+const dailyAreas = (await questRpc('ListDaily')).Areas ?? [];
+check('Daily catalog has a playable live after the unlock', dailyAreas.some((a: any) => a.Quests?.some((q: any) => q.IsPlayable)));
+for (const area of dailyAreas) {
+  const live = area.Quests?.find((q: any) => q.IsPlayable);
+  if (!live) continue;
+  const master = await getArea(area.AreaId);
+  const yesterday = Date.now() - 86_400_000;
+  await putElements(SERVER_USER_ID, 'Areas', [{ AreaId: area.AreaId, DailyClearCount: 5, LastClearedTime: yesterday }]);
+  const cleared = await questStart(live.QuestId);
+  const changes = cleared.CommonResponse.UpdatedData;
+  const updated = changes.Areas.find((row: any) => row.AreaId === area.AreaId);
+  check('Daily rollover returns the final count for ' + area.AreaId, cleared.Result.Cleared && updated.DailyClearCount === 1);
+  if (!master?.DailySpecialTicketItemId) continue;
+  const special = master.DailySpecialTicketItemId;
+  await putElements(SERVER_USER_ID, 'Areas', [{ ...updated, DailyClearCount: master.DailyLimitCount }]);
+  await grantItem(SERVER_USER_ID, special, 1);
+  const before = await getItemAmount(SERVER_USER_ID, special);
+  const paid = await questRpc('Start', { QuestId: live.QuestId, DeckNumber: liveDeckNumber, PlayCount: 1, UseDailyTicket: true });
+  check('Limited daily play consumes its own ticket', paid.Result.Cleared && await getItemAmount(SERVER_USER_ID, special) === before - 1);
 }
 
 console.log(`\nquest test: ${pass} passed, ${fail} failed`);

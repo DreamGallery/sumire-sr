@@ -31,6 +31,7 @@ import { unlockCardStories } from './cardStories.ts';
 import { ConditionEvaluator } from './conditions.ts';
 import { reconcileHierarchyNotification } from './hierarchy.ts';
 import { towerRanking } from './questTowerRanking.ts';
+import { contestPlacements, contestRanking, contestReplay, saveContestBest } from './questContest.ts';
 import { refreshSnapshot } from './salary.ts';
 import { opponentInfoForRoster } from './opponent.ts';
 import { advanceUserMissions, MissionType, reachUserMissions } from './missionProgress.ts';
@@ -70,9 +71,8 @@ import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
  *              GetLatestClearLiveResultResponse), no new table.
  *
  * Main quests are sequential: an area unlocks once every earlier main area has
- * every quest cleared (Solis `loadQuestCatalog`). Contest rankings,
- * StartBulkDaily, ListDaily, ListContest and the score
- * replay endpoints remain unported.
+ * every quest cleared (Solis `loadQuestCatalog`). Contest bests are independent
+ * of the most recent clear. Bulk daily play is not supported yet.
  */
 
 const UPDATED_DATA_MSG = 'Solis.Common.Proto.Api.UpdatedData';
@@ -117,7 +117,12 @@ const RANK_S_PLUS = 6;
 const FREE_DAILY_PASS_COUNT = 5;
 const TOWER_PAGE_SIZE = 5;
 const FUNCTION_LOCK_QUEST_SUB_TOWER = 20;
-const QUEST_CONTEST_RANK_GROWTH = 0.003;
+// S+ growth in permille, fitted to all 99 thresholds of each visible song.
+// Songs without a verified series retain the original Solis coefficient.
+const CONTEST_GROWTH_PERMIL = new Map([
+  ['qt-area-1-001', 400], ['qt-area-1-002', 200], ['qt-area-1-003', 70],
+  ['qt-area-1-004', 40], ['qt-area-1-005', 20],
+]);
 const QUEST_OPTIONAL_ITEM_DROP_CHANCE_PERMIL = 200;
 const QUEST_FAN_CATCHUP_PERMIL = 50;
 const QUEST_FAN_CATCHUP_CAPACITY_FACTOR = 2;
@@ -152,7 +157,7 @@ function jstDay(now: number): string {
 }
 
 /** True when the stored epoch timestamp falls on the same JST day as `now`. */
-function clearedToday(lastClearedTime: unknown, now: number): boolean {
+export function clearedToday(lastClearedTime: unknown, now: number): boolean {
   const at = n(lastClearedTime);
   return at > 0 && jstDay(at) === jstDay(now);
 }
@@ -213,7 +218,7 @@ export async function loadQuestCatalog(
   const evaluator = new ConditionEvaluator(playerId, now, exec);
   const conditionIds: string[] = [];
   for (const area of sortedAreas) {
-    if (!catalogAreaSupported(area)) continue;
+    if (!isSupportedArea(area)) continue;
     conditionIds.push(s(area.ViewConditionId), s(area.UnlockConditionId));
     for (const id of idArray(area.QuestIds)) {
       const q = byQuest.get(id);
@@ -238,7 +243,7 @@ export async function loadQuestCatalog(
   let reachedGroup = 0;
   let allPreviousCleared = true;
   for (const area of sortedAreas) {
-    if (!catalogAreaSupported(area)) continue;
+    if (!isSupportedArea(area)) continue;
     if (!(await evaluator.satisfied(s(area.ViewConditionId)))) continue;
     const unlocked = await evaluator.satisfied(s(area.UnlockConditionId));
     const type = n(area.Type);
@@ -289,7 +294,7 @@ export async function loadQuestCatalog(
           if (type === AREA_DAILY && row.IsPlayable === true) {
             const state = byUserArea.get(s(area.Id));
             const used = clearedToday(state?.LastClearedTime, now) ? Math.max(0, n(state?.DailyClearCount)) : 0;
-            row.PlayableCount = Math.max(0, FREE_DAILY_PASS_COUNT - used);
+            row.PlayableCount = Math.max(0, dailyAllowance(area) - used);
             // Top's notification tracks remaining FREE attempts only.
             result.dailyPlayable = result.dailyPlayable || n(row.PlayableCount) > 0;
           }
@@ -344,9 +349,8 @@ export async function loadQuestCatalog(
   return result;
 }
 
-/** Solis `questAreaSupported`: areas the catalog lists (Start additionally rejects contests). */
-function catalogAreaSupported(area: Decoded): boolean {
-  return n(area.Type) === AREA_CONTEST || isSupportedArea(area);
+function dailyAllowance(area: Decoded): number {
+  return n(area.DailyLimitCount) || FREE_DAILY_PASS_COUNT;
 }
 
 /** Port of Solis `viber.ReconcileQuestDailyCounters`. */
@@ -362,7 +366,7 @@ async function reconcileQuestDailyCounters(
   const dailyAreas = new Set<string>();
   const dailyQuests = new Set<string>();
   for (const area of masters) {
-    if (n(area.Type) !== AREA_DAILY || s(area.DailySpecialTicketItemId) !== '') continue;
+    if (n(area.Type) !== AREA_DAILY) continue;
     dailyAreas.add(s(area.Id));
     for (const id of idArray(area.QuestIds)) dailyQuests.add(id);
   }
@@ -391,16 +395,15 @@ export function pushUpdated(updated: Decoded, key: string, row: Decoded): void {
   updated[key] = [...rows, row] as Decoded;
 }
 
-/** Solis `questAreaSupported` minus contest (ranking seasons are not ported). */
 function isSupportedArea(area: Decoded): boolean {
   switch (n(area.Type)) {
     case AREA_MAIN:
+    case AREA_CONTEST:
     case AREA_TOWER:
     case AREA_SUB_TOWER:
     case AREA_TUTORIAL:
-      return true;
     case AREA_DAILY:
-      return s(area.DailySpecialTicketItemId) === '';
+      return true;
   }
   return false;
 }
@@ -417,37 +420,40 @@ async function questStartCost(
   exec: Executor,
 ): Promise<{ itemId: string; amount: number }> {
   const count = n(req.PlayCount);
-  let itemType: number;
+  let itemId = '';
   switch (n(area.Type)) {
     case AREA_DAILY:
       if (count > Math.max(1, n(setting?.QuestDailyTicketLimitUseCount))) {
         throw new Error('daily playCount exceeds the master limit');
       }
-      if (req.UseDailyTicket !== true) {
-        if (count > Math.max(0, FREE_DAILY_PASS_COUNT - n(areaState.DailyClearCount))) {
+      // The wire decoder represents a protobuf bool as 0/1.
+      if (!req.UseDailyTicket) {
+        if (count > Math.max(0, dailyAllowance(area) - n(areaState.DailyClearCount))) {
           throw new Error('insufficient FREE daily plays; select owned passes');
         }
         return { itemId: '', amount: 0 };
       }
-      if (n(areaState.DailyClearCount) < FREE_DAILY_PASS_COUNT) {
+      if (n(areaState.DailyClearCount) < dailyAllowance(area)) {
         throw new Error('use remaining FREE daily plays before selecting owned passes');
       }
-      itemType = n(area.DailyTicketItemType);
+      itemId = s(area.DailySpecialTicketItemId);
       break;
     case AREA_CONTEST:
       if (count > Math.max(1, n(setting?.QuestContestTicketLimitUseCount))) {
         throw new Error('contest playCount exceeds the master limit');
       }
-      itemType = ITEM_TYPE_QUEST_CONTEST_TICKET;
       break;
     default:
       if (count !== 1) throw new Error('this live permits exactly one play');
       return { itemId: '', amount: 0 };
   }
   if (n(quest.TicketAmount) <= 0) throw new Error('paid live has an invalid master ticket cost');
-  const masters = await listItemsByType(itemType);
-  if (masters.length !== 1) throw new Error(`live pass type ${itemType} has no unique master item`);
-  const itemId = String(masters[0].Id);
+  if (!itemId) {
+    const itemType = n(area.Type) === AREA_DAILY ? n(area.DailyTicketItemType) : ITEM_TYPE_QUEST_CONTEST_TICKET;
+    const masters = await listItemsByType(itemType);
+    if (masters.length !== 1) throw new Error(`live pass type ${itemType} has no unique master item`);
+    itemId = String(masters[0].Id);
+  }
   const amount = n(quest.TicketAmount) * count;
   // sumire-sr items carry no expiry, so the whole owned amount is usable.
   void now;
@@ -467,13 +473,14 @@ export function questStartRankPatterns(quest: Decoded, areaType: number): Decode
   const pattern = (rankType: number, threshold: number, plus = 0): Decoded =>
     ({ __msg: QUEST_RANK_PATTERN_MSG, RankType: rankType, Plus: plus, ThresholdScore: threshold }) as Decoded;
   const result: Decoded[] = [];
-  let ratio = 1.3;
+  let ratioPermil = 1300;
+  const growth = CONTEST_GROWTH_PERMIL.get(s(quest.Id)) ?? 3;
   const limit = areaType === AREA_CONTEST ? 99 : 20;
   for (let plus = 1; plus <= limit; plus++) {
     let threshold = clear * (plus + 1);
     if (areaType === AREA_CONTEST) {
-      ratio += 0.1 + QUEST_CONTEST_RANK_GROWTH * plus + 4 * QUEST_CONTEST_RANK_GROWTH * Math.trunc(plus / 5);
-      threshold = Math.round(clear * ratio);
+      ratioPermil += 100 + growth * (plus + 4 * Math.trunc(plus / 5));
+      threshold = Math.round(clear * ratioPermil / 1000);
     }
     result.push(pattern(RANK_S_PLUS, Math.min(Number.MAX_SAFE_INTEGER - 1024, threshold), plus));
   }
@@ -724,7 +731,7 @@ const AREA_CLEAR_ACHIEVEMENT: Record<number, number> = {
   [AREA_SUB_TOWER]: MissionType.AreaSubTowerQuestClearCountAchievement,
 };
 
-/** Solis `settleQuestMissions` (contest score missions are not reachable: contest is unsupported). */
+/** Solis `settleQuestMissions`. */
 async function settleQuestMissions(
   playerId: string,
   req: Decoded,
@@ -743,6 +750,13 @@ async function settleQuestMissions(
   }
   const score = scoreValue(result.UserInfos?.[0]?.UserResult?.Score);
   if (score64(score) > 0n) put(await reachUserMissions(playerId, MissionType.QuestAllScoreAchievement, score, targets, exec));
+  if (n(area.Type) === AREA_CONTEST) {
+    put(await reachUserMissions(playerId, MissionType.CharacterQuestContestScoreAchievement, score, targets, exec));
+    const ids = new Set(idArray(area.QuestIds));
+    const quests = await listElements(playerId, 'Quests', exec);
+    const total = quests.filter(q => ids.has(q.QuestId)).reduce((sum, q) => sum + score64(q.HighestScore), 0n);
+    put(await reachUserMissions(playerId, MissionType.ContestTotalScoreAchievement, scoreValue(total), [], exec));
+  }
   const achievement = AREA_CLEAR_ACHIEVEMENT[n(area.Type)] ?? 0;
   if (achievement === 0) return;
   const clears = new Map((await listElements(playerId, 'Areas', exec)).map((row) => [s(row.AreaId), n(row.ClearQuestCount)]));
@@ -841,7 +855,7 @@ register(
         const area = (await getArea(s(quest.AreaId))) as unknown as Decoded | null;
         if (!area) throw new Error(`quest area not found: ${questId}`);
         const areaType = n(area.Type);
-        if (!isSupportedArea(area)) throw new Error('quest mode or time-limited daily live is unavailable');
+        if (!isSupportedArea(area)) throw new Error('quest mode is unavailable');
         await questPlayable(playerId, questId, now, updated, tx);
         const setting = await loadSetting(tx);
 
@@ -852,13 +866,13 @@ register(
         const old =
           (await listElements(playerId, 'Quests', tx)).find((row) => s(row.QuestId) === questId) ??
           ({ __msg: USER_QUEST_MSG, QuestId: questId } as Decoded);
-        // Placement ranks only apply to contests, which are not supported here;
-        // clear any placement values on other quest rows (Solis repairs them too).
-        old.HighestRank = 0;
-        old.CurrentRankingHighestRank = 0;
-        old.CurrentRankingHighestScore = 0;
-        old.CurrentRankingHighestScoreTime = 0;
-        old.CurrentRankingSeasonID = '';
+        if (areaType !== AREA_CONTEST) {
+          old.HighestRank = 0;
+          old.CurrentRankingHighestRank = 0;
+          old.CurrentRankingHighestScore = 0;
+          old.CurrentRankingHighestScoreTime = 0;
+          old.CurrentRankingSeasonID = '';
+        }
         if (!clearedToday(old.LastClearedTime, now)) old.DailyClearCount = 0;
         const pass = await questStartCost(playerId, req, quest, area, areaState, setting, now, tx);
 
@@ -877,6 +891,9 @@ register(
         const reward = { __msg: QUEST_REWARD_MSG } as Decoded;
         const wasCleared = n(old.LastClearedTime) > 0;
         const isBest = result.Cleared === true && score64(score) > score64(old.HighestScore);
+        const placement = areaType === AREA_CONTEST
+          ? await contestPlacements(playerId, old, result.Cleared === true, score, now, tx)
+          : undefined;
 
         if (result.Cleared === true) {
           let managerBonus = 0;
@@ -923,6 +940,22 @@ register(
             old.HighestScoreTime = now;
             old.HighestScoreRank = rankType;
           }
+          if (placement && placement.after > 0 && (!old.HighestRank || placement.after < old.HighestRank)) {
+            const rewards: Decoded[] = [];
+            for (const bracket of toArray(quest.AchievedRankRewards)) {
+              if (placement.after < bracket.HighRank || placement.after > bracket.LowRank) continue;
+              if (old.HighestRank && old.HighestRank <= bracket.LowRank) continue;
+              for (const grant of await resolveRewardRefs([bracket.RewardId])) {
+                await grantLiveResource(playerId, grant.resourceType, grant.resourceId, grant.amount, updated, tx);
+                rewards.push({
+                  __msg: 'Solis.Common.Proto.Transaction.Reward',
+                  ResourceType: grant.resourceType, ResourceId: grant.resourceId, Amount: grant.amount,
+                });
+              }
+            }
+            reward.AchievedRankRewards = rewards;
+            old.HighestRank = placement.after;
+          }
           await putElements(playerId, 'Areas', [areaState], tx);
           pushUpdated(updated, 'Areas', areaState);
           await putElements(playerId, 'Quests', [old], tx);
@@ -952,21 +985,21 @@ register(
           // Failure is a replayable attempt; the official protocol still re-emits the UserQuest row.
           await putElements(playerId, 'Quests', [old], tx);
         }
-        pushUpdated(updated, 'Quests', old);
+        // The result screen compares current places. Stored ranks are lifetime
+        // and season milestones used for one-time rewards.
+        pushUpdated(updated, 'Quests', placement
+          ? { ...old, HighestRank: placement.after, CurrentRankingHighestRank: placement.seasonRank }
+          : old);
 
-        // Solis keeps both the latest and the best result; sumire-sr keeps the latest clear.
         if (result.Cleared === true) {
-          await saveLatestClear(
-            playerId,
-            questId,
-            {
-              __msg: QUEST_GET_LATEST_CLEAR_LIVE_RESULT_RESPONSE_MSG,
-              Result: result as unknown as Decoded,
-              RankPatterns: patterns,
-              CommonResponse: { __msg: 'Solis.Common.Proto.Api.CommonResponse' } as Decoded,
-            } as Decoded,
-            tx,
-          );
+          const replay = {
+            __msg: QUEST_GET_LATEST_CLEAR_LIVE_RESULT_RESPONSE_MSG,
+            Result: result as unknown as Decoded,
+            RankPatterns: patterns,
+            CommonResponse: { __msg: 'Solis.Common.Proto.Api.CommonResponse' },
+          };
+          await saveLatestClear(playerId, questId, replay, tx);
+          if (placement && isBest) await saveContestBest(playerId, questId, replay, tx);
         }
 
         return {
@@ -978,7 +1011,7 @@ register(
           RankPlus: plus,
           RankPatterns: patterns,
           HighestScore: scoreValue(old.HighestScore),
-          HighestRank: 0,
+          HighestRank: placement?.before ?? 0,
           CommonResponse: emptyCommon(compactUpdated(updated)),
         } as Decoded;
       });
@@ -995,7 +1028,7 @@ export function compactUpdated(updated: Decoded): Decoded {
   for (const [key, value] of Object.entries(updated)) {
     if (key === '__msg' || key === '__unknown') continue;
     if (Array.isArray(value)) {
-      const seen = new Set<string>();
+      const positions = new Map<string, number>();
       const rows: Decoded[] = [];
       const identity: Record<string, string[]> = {
         Areas: ['AreaId'],
@@ -1011,9 +1044,10 @@ export function compactUpdated(updated: Decoded): Decoded {
       for (const row of value as Decoded[]) {
         const keys = identity[key];
         const dedupeKey = keys ? keys.map((field) => s(row[field])).join(':') : '';
-        if (keys && dedupeKey !== '' && seen.has(dedupeKey)) continue;
-        if (keys) seen.add(dedupeKey);
-        rows.push(row);
+        // Reconciliation can emit a reset before settlement emits the final balance.
+        const index = positions.get(dedupeKey) ?? rows.length;
+        if (dedupeKey) positions.set(dedupeKey, index);
+        rows[index] = row;
       }
       if (rows.length > 0) result[key] = rows as Decoded;
       continue;
@@ -1026,10 +1060,10 @@ export function compactUpdated(updated: Decoded): Decoded {
 register(
   'Quest:Top',
   async (ctx) => {
-    return withQuestPlayer(ctx, 'Quest:Top', async (playerId) => {
+    return withQuestPlayer(ctx, 'Quest:Top', playerId => withPlayerTx(playerId, async tx => {
       const updated = emptyUpdated();
-      const catalog = await loadQuestCatalog(playerId, Date.now(), updated, db);
-      const hierarchy = await reconcileHierarchyNotification(playerId);
+      const catalog = await loadQuestCatalog(playerId, Date.now(), updated, tx);
+      const hierarchy = await reconcileHierarchyNotification(playerId, tx);
       if (hierarchy.hierarchy) updated.Hierarchy = hierarchy.hierarchy;
       return {
         __msg: QUEST_TOP_RESPONSE_MSG,
@@ -1048,7 +1082,7 @@ register(
         BulkDailyInfos: [],
         CommonResponse: emptyCommon(compactUpdated(updated)),
       } as Decoded;
-    });
+    }));
   },
   { ownsState: true },
 );
@@ -1070,20 +1104,36 @@ register(
   { ownsState: true },
 );
 
+function catalogResponse(ctx: RpcContext, project: (catalog: Catalog) => Decoded) {
+  return withQuestPlayer(ctx, ctx.name, playerId => withPlayerTx(playerId, async tx => {
+    const updated = emptyUpdated();
+    const catalog = await loadQuestCatalog(playerId, Date.now(), updated, tx);
+    return { __msg: ctx.responseShape, ...project(catalog), CommonResponse: emptyCommon(compactUpdated(updated)) };
+  }));
+}
+
+register('Quest:ListTower', ctx => catalogResponse(ctx, c => ({ Area: c.tower?.Area })), { ownsState: true });
+register('Quest:ListDaily', ctx => catalogResponse(ctx, c => ({ Areas: c.daily, BulkDailyInfos: [] })), { ownsState: true });
+register('Quest:ListContest', ctx => catalogResponse(ctx, c => ({ Area: c.contest ?? undefined })), { ownsState: true });
+
+async function contestResponse(ctx: RpcContext, read: (playerId: string, questId: string, tx: Executor) => Promise<Decoded>) {
+  return withQuestPlayer(ctx, ctx.name, async playerId => {
+    const questId = s(ctx.request?.QuestId);
+    const quest = questId ? await getQuest(questId) : null;
+    const area = quest?.AreaId ? await getArea(quest.AreaId) : null;
+    if (area?.Type !== AREA_CONTEST) throw new Error(`${ctx.name}: a contest QuestId is required`);
+    return db.transaction(async tx => ({
+      ...await read(playerId, questId, tx),
+      __msg: ctx.responseShape,
+      CommonResponse: emptyCommon(emptyUpdated()),
+    }), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  });
+}
+
+register('Quest:ListContestRanking', ctx => contestResponse(ctx, contestRanking));
 register(
-  'Quest:ListTower',
-  (ctx) => withQuestPlayer(ctx, 'Quest:ListTower', (playerId) =>
-    withPlayerTx(playerId, async (tx) => {
-      const updated = emptyUpdated();
-      const catalog = await loadQuestCatalog(playerId, Date.now(), updated, tx);
-      return {
-        __msg: 'Solis.Common.Proto.Api.QuestListTowerResponse',
-        Area: catalog.tower?.Area,
-        CommonResponse: emptyCommon(compactUpdated(updated)),
-      };
-    }),
-  ),
-  { ownsState: true },
+  'Quest:GetRankingLiveResult',
+  ctx => contestResponse(ctx, (playerId, questId, tx) => contestReplay(playerId, questId, s(ctx.request?.UserId), tx)),
 );
 
 register(
@@ -1176,6 +1226,11 @@ register(
         const result = (latest.Result as Decoded | undefined) ?? ({} as Decoded);
         const userInfo = toArray(result.UserInfos)[0] as Decoded | undefined;
         const userResult = (userInfo?.UserResult as Decoded | undefined) ?? ({} as Decoded);
+        const quest = await getQuest(questId);
+        const area = quest?.AreaId ? await getArea(quest.AreaId) : null;
+        const grade = (area?.Type === AREA_DAILY || area?.Type === AREA_CONTEST) && latest.RankPatterns?.length
+          ? questStartScoreRank(latest.RankPatterns, scoreValue(userResult.Score))
+          : { rankType: n(userQuest?.HighestScoreRank), plus: 0 };
         const user = await getSingleton(playerId, 'User', db);
         clears.push({
           __msg: QUEST_CLEAR_INFO_MSG,
@@ -1185,8 +1240,8 @@ register(
           Cards: toArray((userInfo?.UserDeck as Decoded | undefined)?.Cards),
           EmblemId: s(user?.EmblemId),
           UserId: await publicUserId(playerId),
-          RankType: n(userQuest?.HighestScoreRank),
-          Plus: 0,
+          RankType: grade.rankType,
+          Plus: grade.plus,
           IsLiveResultDetailAvailable: true,
         } as Decoded);
       }
