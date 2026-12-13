@@ -10,9 +10,21 @@ import {
   measurementEnd,
   newState,
   payTime,
+  recordActivity,
   total,
+  totalFanEventScore,
 } from './salary.ts';
 import { encodeJsonSingletonBlob } from './playerState.ts';
+
+test('salary sums the best score per fan event with checked int64 arithmetic', () => {
+  assert.equal(totalFanEventScore(null), 0n);
+  const best = { BestScore: '9007199254740993' };
+  assert.equal(totalFanEventScore({ first: best, second: { BestScore: 7 } }), 9007199254741000n);
+  for (const scores of [[-1], [100, '-1'], ['9223372036854775807', 1]]) {
+    assert.throws(() => totalFanEventScore(scores.map(BestScore => ({ BestScore }))),
+      { message: 'salary fan event score overflows' });
+  }
+});
 
 function rowsExecutor(rows: unknown[]): Executor {
   const select = () => {
@@ -41,6 +53,20 @@ function payslip(fields: Partial<Decoded>): Decoded {
   return { __msg: 'Solis.Common.Proto.Transaction.Payslip', ...fields };
 }
 
+test('fan event payslip uses the highest eligible tier at the exact threshold', async () => {
+  const exec = rowsExecutor([
+    { Type: 6, Threshold: 8000000, Amount: 250 },
+    { Type: 6, Threshold: 7500000, Amount: 245 },
+  ]);
+  for (const [second, expected] of [[4999999, 245], [5000000, 250], [5000001, 250]]) {
+    const scores = { first: { BestScore: 3000000 }, second: { BestScore: second } };
+    const value = payslip({ TotalFanEventScore: totalFanEventScore(scores) });
+    await calculate(value, exec);
+    assert.equal(value.TotalFanEventScore, BigInt(3000000 + second));
+    assert.equal(value.FanEventScoreBonus, expected);
+  }
+});
+
 test('calculate pays two daily basic salaries at manager level 35', async () => {
   const value = payslip({ ManagerLevel: 35, LoginDays: 2 });
   await calculate(value, rowsExecutor(salaryRules));
@@ -53,7 +79,13 @@ test('calculate treats a missing master Amount as zero', async () => {
   assert.equal(value.BasicSalary, 0);
 });
 
-test('closeMeasurements skips active-work credit when the character count is zero', async () => {
+test('recordActivity rejects invalid participant counts before writing any hours', async () => {
+  for (const count of [0, -1]) {
+    await assert.rejects(recordActivity('player-1', 1000, 2000, count, 3000, rowsExecutor([])), /salary activity time overflows/);
+  }
+});
+
+test('month end skips empty runs and caps active work per character at the cutoff', async () => {
   const state = newState(Date.UTC(2026, 10, 1));
   state.payslip.LoginTimes = [Date.UTC(2026, 10, 1)];
   state.payslip.LoginDays = 1;
@@ -79,7 +111,7 @@ test('closeMeasurements skips active-work credit when the character count is zer
       },
     }),
   };
-  const results = [[salaryRow], [promotionRow], salaryRules];
+  const results = [[salaryRow], [promotionRow], [], [], salaryRules];
   const writes: Record<string, unknown>[] = [];
   const exec = {
     select() {
@@ -108,6 +140,38 @@ test('closeMeasurements skips active-work credit when the character count is zer
 
   assert.equal(writes.length, 1);
   assert.equal(writes[0].activityMillis, 0n);
+
+  // A refresh in progress contributes only the part before the cutoff.
+  const cutoff = measurementEnd(2026, 11).getTime();
+  const refreshRow = {
+    blob: encodeJsonSingletonBlob({
+      StartTime: cutoff - 3600000, FinishTime: cutoff + 3600000, Characters: [{}, {}, {}],
+    }),
+  };
+  results.push([salaryRow], [], [refreshRow], [], salaryRules);
+  await closeMeasurements('player-1', cutoff, exec);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].activityMillis, 10800000n);
+
+  // The first idol reaches the step limit in 30 minutes. The other two
+  // work until the cutoff even if their scheduled end is later.
+  const fanRow = {
+    blob: encodeJsonSingletonBlob({
+      BackgroundMillis: 25000,
+      Progress: {
+        StartTime: cutoff - 3600000,
+        Characters: [
+          { MaxStep: 72, FinishTime: cutoff },
+          { MaxStep: 144, FinishTime: cutoff },
+          { MaxStep: 156, FinishTime: cutoff + 300000 },
+        ],
+      },
+    }),
+  };
+  results.push([salaryRow], [], [], [fanRow], salaryRules);
+  await closeMeasurements('player-1', cutoff, exec);
+  assert.equal(writes.length, 3);
+  assert.equal(writes[2].activityMillis, 9000000n);
 });
 
 test('total and companyPoints use all captured salary bonuses', async () => {

@@ -32,6 +32,7 @@ import './tutorial.ts';
 import './company.ts';
 import './love.ts';
 import './activity.ts';
+import './activityFanEventRanking.ts';
 import './activityPromotion.ts';
 import './quest.ts';
 import './birthday.ts';

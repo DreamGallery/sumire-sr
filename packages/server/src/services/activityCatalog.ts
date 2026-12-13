@@ -18,8 +18,11 @@ const FAN_EVENT_MSG = 'Solis.Common.Proto.Api.FanEvent';
 const REFRESH_INFO_MSG = 'Solis.Common.Proto.Api.RefreshInfo';
 const REFRESH_MSG = 'Solis.Common.Proto.Api.Refresh';
 const REFRESH_LEVEL_MSG = 'Solis.Common.Proto.Api.RefreshLevel';
-const FAN_EVENT_FIELD = 'ActivityFanEventInfo';
-const REFRESH_FIELD = 'ActivityRefreshInfo';
+export const FAN_EVENT_FIELD = 'ActivityFanEventInfo';
+export const FAN_EVENT_RUN = 'ActivityFanEventRun';
+export const FAN_EVENT_RANKINGS = 'ActivityFanEventRankings';
+export const REFRESH_FIELD = 'ActivityRefreshInfo';
+export const REFRESH_RUN = 'ActivityRefreshRun';
 const EFFECT_REFRESH_GOLD_CONSUMPTION_DOWN = 3001;
 
 function fanEvent(
@@ -56,6 +59,10 @@ function initialFanEventInfo(): Decoded {
       fanEvent('act-fan-03', 'サイン会', 2, 'cd-clear-area-main-015', 'sign-stage-1', 8000, 1000, 'cd-clear-area-main-018', 5),
     ],
   } as Decoded;
+}
+
+export function isFanEventId(id: string): boolean {
+  return initialFanEventInfo().FanEvents.some((event: Decoded) => event.Id === id);
 }
 
 function refreshLevel(
