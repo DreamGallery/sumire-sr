@@ -404,6 +404,12 @@ check('home Manager Training button (Exercise:Top) is blocked', SANDBOX_BLOCKED_
 check('home Invite Code button (Invite:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Invite:Top'));
 check('Exchange can open the catalog', !SANDBOX_BLOCKED_RPCS.has('Exchange:List'));
 check(
+  'fan event play and rankings are available in the sandbox',
+  !SANDBOX_BLOCKED_RPCS.has('Activity:GetFanEventRanking') &&
+    ['StartFanEvent', 'LoadFanEvent', 'FetchFanEventSteps', 'SaveFanEvent', 'FinishFanEvent']
+      .every((method) => !SANDBOX_BLOCKED_RPCS.has(`Activity:${method}`)),
+);
+check(
   'accessory screens (Enhance / LimitBreak / Sell) are blocked',
   ['Accessory:Enhance', 'Accessory:LimitBreak', 'Accessory:Sell'].every((name) =>
     SANDBOX_BLOCKED_RPCS.has(name),

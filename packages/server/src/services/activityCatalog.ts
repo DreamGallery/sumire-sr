@@ -173,8 +173,8 @@ export async function reconcileLevelledCatalog(
   return changed;
 }
 
-/** Solis `ReconcileFanEventInfo` plus `activityFanEventInfoForResponse`. */
-export async function fanEventInfoForHome(
+/** Reconcile the player's catalog. A live run owns the active slot separately. */
+export async function fanEventCatalog(
   playerId: string,
   now: number,
   evaluator: ConditionEvaluator,
@@ -184,10 +184,8 @@ export async function fanEventInfoForHome(
   const info = stored ?? initialFanEventInfo();
   const changed = await reconcileLevelledCatalog(info, (info.FanEvents as Decoded[] | undefined) ?? [], now, evaluator);
   if (changed || !stored) await putSingleton(playerId, FAN_EVENT_FIELD, info, exec);
-  // not ported: reconcileActiveFanEventForHome (fan-event runs are not ported).
-  const projected = structuredClone(info);
-  if (projected.ActiveFanEvent) projected.FanEvents = [];
-  return projected;
+  delete info.ActiveFanEvent;
+  return info;
 }
 
 /** Solis `ActivityRefreshGoldCost`. */

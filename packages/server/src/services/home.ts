@@ -24,7 +24,8 @@ import { withPlayerTx } from '../db/tx.ts';
 import { hasReceivableGift, postStarterGifts } from './gift.ts';
 import { accountOf, commonResponse, lessonHomeFields, playerForAccount, reconcileLessonState } from './activity.ts';
 import { activePromotionForHome, promotionInfoForHome } from './activityPromotion.ts';
-import { fanEventInfoForHome, refreshInfoForHome } from './activityCatalog.ts';
+import { refreshInfoForHome } from './activityCatalog.ts';
+import { fanEventInfoForHome } from './fanEvent.ts';
 import { ConditionEvaluator } from './conditions.ts';
 import { loadHierarchyStanding } from './hierarchy.ts';
 import { isSandbox } from '../profile.ts';
@@ -75,7 +76,7 @@ function unlockedLoveInfo() {
 /**
  * The captured `Home:Enter` carries the captured account's in-progress (or
  * ended) Promotion and Refresh slots, idols included. Show the player's own
- * promotion run instead, and an empty Refresh slot (Refresh is not served).
+ * promotion run and discard the recorded account's active slots.
  */
 function setActiveSlots(body: any, activePromotion: unknown): void {
   if (body.PromotionInfo) {
@@ -83,16 +84,17 @@ function setActiveSlots(body: any, activePromotion: unknown): void {
     else delete body.PromotionInfo.ActivePromotion;
   }
   if (body.RefreshInfo) delete body.RefreshInfo.ActiveRefresh;
+  if (body.FanEventInfo) delete body.FanEventInfo.ActiveFanEvent;
 }
 
 /**
  * Project the player's own progress. The sandbox keeps its promotion catalog.
  */
-async function applyPlayerActivityCatalogs(body: Decoded, playerId: string): Promise<void> {
+async function applyPlayerActivityCatalogs(body: Decoded, playerId: string, skipUpdate: boolean): Promise<void> {
   await withPlayerTx(playerId, async (tx) => {
     const now = Date.now();
     const evaluator = new ConditionEvaluator(playerId, now, tx);
-    body.FanEventInfo = await fanEventInfoForHome(playerId, now, evaluator, tx);
+    body.FanEventInfo = await fanEventInfoForHome(playerId, now, evaluator, tx, skipUpdate);
     if (!isSandbox()) {
       body.PromotionInfo = await promotionInfoForHome(playerId, now, tx);
     }
@@ -229,6 +231,7 @@ async function applyRaceHomeEnter(
 }
 
 register('Home:Enter', async (ctx) => {
+  const skipUpdate = !!ctx.request?.SkipUpdate;
   const pl = await findPlayerByAccountId(ctx.auth.ok ? ctx.auth.claims?.sub : undefined);
   const now = Date.now();
   const payslip = pl
@@ -283,7 +286,7 @@ register('Home:Enter', async (ctx) => {
       }
       body.HasReceivableGift = receivableGift === true;
       setActiveSlots(body, activePromotion);
-      if (pl) await applyPlayerActivityCatalogs(body, pl.id);
+      if (pl) await applyPlayerActivityCatalogs(body, pl.id, skipUpdate);
       await applySandboxEvents(body);
       applySandboxHomeButtons(body);
       await applyPlayerHierarchyNoti(body, pl);
@@ -312,7 +315,7 @@ register('Home:Enter', async (ctx) => {
       ...(receivableGift === null ? {} : { HasReceivableGift: receivableGift }),
       LoveInfo: loveInfo,
     };
-    if (pl) await applyPlayerActivityCatalogs(body, pl.id);
+    if (pl) await applyPlayerActivityCatalogs(body, pl.id, skipUpdate);
     await applyPlayerHierarchyNoti(body, pl);
     if (pl) await applyBirthdayToHomeEnter(body, pl.id);
     applyActiveMarathonToHomeEnter(body);
@@ -332,7 +335,7 @@ register('Home:Enter', async (ctx) => {
   if (receivableGift !== null) decoded.HasReceivableGift = receivableGift;
   decoded.LoveInfo = loveInfo;
   setActiveSlots(decoded, activePromotion);
-  if (pl) await applyPlayerActivityCatalogs(decoded, pl.id);
+  if (pl) await applyPlayerActivityCatalogs(decoded, pl.id, skipUpdate);
   await applySandboxEvents(decoded);
   applySandboxHomeButtons(decoded);
   await applyPlayerHierarchyNoti(decoded, pl);
