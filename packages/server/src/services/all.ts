@@ -34,6 +34,7 @@ import './love.ts';
 import './activity.ts';
 import './activityFanEventRanking.ts';
 import './activityPromotion.ts';
+import './activityRefresh.ts';
 import './quest.ts';
 import './birthday.ts';
 import './marathon/index.ts';

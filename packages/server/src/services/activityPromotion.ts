@@ -219,7 +219,7 @@ function progressMessage(run: PromotionRun): Decoded {
   } as Decoded;
 }
 
-function rewardMessage(reward: { resourceType: number; resourceId: string; amount: number }): Decoded {
+export function rewardMessage(reward: { resourceType: number; resourceId: string; amount: number }): Decoded {
   return {
     __msg: REWARD_MSG,
     ResourceType: reward.resourceType,
@@ -229,11 +229,11 @@ function rewardMessage(reward: { resourceType: number; resourceId: string; amoun
 }
 
 /** `Home`-style message builder: keeps singleton/progress shapes consistent. */
-function activityLevelInfo(level: number, exp: number, nextLocked: boolean): Decoded {
+export function activityLevelInfo(level: number, exp: number, nextLocked: boolean): Decoded {
   return { __msg: ACTIVITY_LEVEL_INFO_MSG, Level: level, Exp: exp, NextLevelLocked: nextLocked } as Decoded;
 }
 
-function activityLevelProgress(maxLevel: number, before: Decoded, after: Decoded): Decoded {
+export function activityLevelProgress(maxLevel: number, before: Decoded, after: Decoded): Decoded {
   return {
     __msg: ACTIVITY_LEVEL_PROGRESS_MSG,
     MaxActivityLevel: maxLevel,
@@ -246,7 +246,7 @@ function activityLevelProgress(maxLevel: number, before: Decoded, after: Decoded
  * Solis `ReconcileActivityCharacterStamina`. Returns true when the character
  * post-image changed and therefore has to be persisted.
  */
-async function reconcileCharacterStamina(
+export async function reconcileCharacterStamina(
   character: Decoded,
   now: number,
 ): Promise<boolean> {
@@ -283,7 +283,7 @@ function characterMap(characters: Decoded[]): Map<string, Decoded> {
  * owned and wear-compatible costumes and hairs, and the performance's costume
  * type restriction. Stamina is reconciled as a side effect.
  */
-async function validateLineup(
+export async function validateActivityLineup(
   playerId: string,
   performanceId: string,
   characterIds: string[],
@@ -505,7 +505,7 @@ function addPromotionFans(character: Decoded, maxFanAmount: number, amount: numb
   character.LightFanAmount = light + gained;
 }
 
-async function updateCharacterActivityLevel(character: Decoded): Promise<void> {
+export async function updateCharacterActivityLevel(character: Decoded): Promise<void> {
   for (;;) {
     const next = await getCharacterActivityLevel(Number(character.ActivityLevel ?? 0) + 1);
     if (!next) return;
@@ -730,7 +730,7 @@ register(
       const costumeIds = Array.isArray(req.CostumeIds) ? (req.CostumeIds as string[]) : [];
       const hairIds = Array.isArray(req.HairIds) ? (req.HairIds as string[]) : [];
       const performanceId = String(def.ActivityPerformanceId ?? '');
-      const { characters, infos } = await validateLineup(
+      const { characters, infos } = await validateActivityLineup(
         player.id,
         performanceId,
         characterIds,

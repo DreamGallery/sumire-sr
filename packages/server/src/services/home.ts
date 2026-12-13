@@ -86,17 +86,16 @@ function setActiveSlots(body: any, activePromotion: unknown): void {
 }
 
 /**
- * Official profile: the captured `Home:Enter` carries the captured account's
- * activity catalogs (including its finished promotion run), so give the player
- * their own, reconciled from their condition progress. Sandbox keeps the
- * captured catalogs and the `setActiveSlots` projection.
+ * Project the player's own progress. The sandbox keeps its promotion catalog.
  */
 async function applyPlayerActivityCatalogs(body: Decoded, playerId: string): Promise<void> {
   await withPlayerTx(playerId, async (tx) => {
     const now = Date.now();
     const evaluator = new ConditionEvaluator(playerId, now, tx);
     body.FanEventInfo = await fanEventInfoForHome(playerId, now, evaluator, tx);
-    body.PromotionInfo = await promotionInfoForHome(playerId, now, tx);
+    if (!isSandbox()) {
+      body.PromotionInfo = await promotionInfoForHome(playerId, now, tx);
+    }
     body.RefreshInfo = await refreshInfoForHome(playerId, now, evaluator, tx);
   });
 }
@@ -284,7 +283,7 @@ register('Home:Enter', async (ctx) => {
       }
       body.HasReceivableGift = receivableGift === true;
       setActiveSlots(body, activePromotion);
-      if (pl && !isSandbox()) await applyPlayerActivityCatalogs(body, pl.id);
+      if (pl) await applyPlayerActivityCatalogs(body, pl.id);
       await applySandboxEvents(body);
       applySandboxHomeButtons(body);
       await applyPlayerHierarchyNoti(body, pl);
@@ -313,6 +312,7 @@ register('Home:Enter', async (ctx) => {
       ...(receivableGift === null ? {} : { HasReceivableGift: receivableGift }),
       LoveInfo: loveInfo,
     };
+    if (pl) await applyPlayerActivityCatalogs(body, pl.id);
     await applyPlayerHierarchyNoti(body, pl);
     if (pl) await applyBirthdayToHomeEnter(body, pl.id);
     applyActiveMarathonToHomeEnter(body);
@@ -332,7 +332,7 @@ register('Home:Enter', async (ctx) => {
   if (receivableGift !== null) decoded.HasReceivableGift = receivableGift;
   decoded.LoveInfo = loveInfo;
   setActiveSlots(decoded, activePromotion);
-  if (pl && !isSandbox()) await applyPlayerActivityCatalogs(decoded, pl.id);
+  if (pl) await applyPlayerActivityCatalogs(decoded, pl.id);
   await applySandboxEvents(decoded);
   applySandboxHomeButtons(decoded);
   await applyPlayerHierarchyNoti(decoded, pl);
