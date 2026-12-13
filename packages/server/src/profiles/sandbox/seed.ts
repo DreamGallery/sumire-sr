@@ -744,17 +744,6 @@ function belowMaximum(card: Decoded, target: CardTarget): boolean {
   return false;
 }
 
-/** Highest manager level in the master table (`master_ManagerLevel`). */
-async function maxManagerLevel(exec: Executor): Promise<number> {
-  // The table is not part of the Drizzle master schema (only the tables the
-  // handlers need are modelled), so read it with raw SQL.
-  const rows = (await exec.execute(
-    sql`select coalesce(max("Level"), 1) as level from "master_ManagerLevel"`,
-  )) as unknown as Array<{ level: number | string | null }>;
-  const level = Number(rows[0]?.level ?? 0);
-  return Number.isFinite(level) && level > 0 ? level : 1;
-}
-
 /** Every area id in `master_Area`. */
 async function allAreaIds(exec: Executor): Promise<string[]> {
   const rows = (await exec.execute(
@@ -1006,11 +995,18 @@ async function seedAccountProgress(
   playerName: string,
 ): Promise<AccountProgressSummary> {
   const now = Date.now();
-  const managerLevel = await maxManagerLevel(exec);
+  const [top] = await exec.select().from(master.masterManagerLevel)
+    .orderBy(desc(master.masterManagerLevel.Level)).limit(1);
+  const managerLevel = top?.Level ?? 1;
 
   // The player row is authoritative for the non-fresh `User:Get` path and for
   // the manager-level master conditions.
-  await exec.update(players).set({ level: managerLevel, exp: 0 }).where(eq(players.id, playerId));
+  // The result screen derives the level from cumulative exp. Keep earned
+  // experience above the last threshold when re-seeding an existing account.
+  const [progress] = await exec.update(players).set({
+    level: managerLevel,
+    exp: sql`greatest(${players.exp}, ${top?.RequiredExp ?? 0})`,
+  }).where(eq(players.id, playerId)).returning({ exp: players.exp });
 
   // `User` singleton: a fresh sandbox account serves this instead of the
   // captured tutorial template, so `TutorialClearedTime` must live here for
@@ -1037,7 +1033,7 @@ async function seedAccountProgress(
     BuddyCardId: String(existingUser?.BuddyCardId ?? 'card-ai-03-schl-00'),
     LastHomeTalkDrawTime: Number(existingUser?.LastHomeTalkDrawTime ?? now) || now,
     ManagerLevel: managerLevel,
-    ManagerExp: 0,
+    ManagerExp: progress.exp,
     CardSupportMaxNumber: Number(existingUser?.CardSupportMaxNumber ?? 3) || 3,
     TutorialClearedTime: Number(existingUser?.TutorialClearedTime ?? now) || now,
   };

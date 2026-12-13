@@ -281,7 +281,10 @@ export type MasterType = keyof typeof MASTER_TABLES;
 export type MasterTable = (typeof MASTER_TABLES)[MasterType];
 
 /** Rows of `<STRUCTURED_DIR>/<Type>.json`; empty when the file is not an array. */
-export function readStructuredRows(type: MasterType): Record<string, unknown>[] {
+export function readStructuredRows(
+  type: MasterType | 'Division' | 'ActivityFanEvent' | 'Exercise' | 'ExerciseDeck' | 'ExerciseUser' | 'ExerciseCostume'
+    | 'ExerciseCardGroup' | 'ExercisePhotoGroup' | 'ExerciseAccessoryGroup',
+): Record<string, unknown>[] {
   const raw = JSON.parse(readFileSync(join(STRUCTURED_DIR, `${type}.json`), 'utf8'));
   if (!Array.isArray(raw)) return [];
   return raw as Record<string, unknown>[];

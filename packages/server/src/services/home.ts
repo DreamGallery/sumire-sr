@@ -414,7 +414,17 @@ register('Home:Login', async (ctx) => {
   // never from the captured account: a fresh player may have spent the stones
   // the capture still shows.
   const updated = decoded.CommonResponse?.UpdatedData as Decoded | undefined;
-  if (updated) updated.Balance = await readPlayerBalance(pl!.id);
+  if (updated) {
+    updated.Balance = await readPlayerBalance(pl!.id);
+    // The first-login capture contains an empty office and only the initial
+    // login count. Replaying either replaces the whole singleton on relog.
+    if (isSandbox() || await getSingleton(pl!.id, 'Company')) delete updated.Company;
+    if (updated.TotalCount) {
+      const totals = await getSingleton(pl!.id, 'TotalCount');
+      if (totals?.LoginCount) delete updated.TotalCount;
+      else if (totals) updated.TotalCount = { ...updated.TotalCount, ...totals };
+    }
+  }
   const w = new Writer();
   encodeMessage(HomeLoginResponse, decoded, w);
   return Buffer.from(w.toBytes());

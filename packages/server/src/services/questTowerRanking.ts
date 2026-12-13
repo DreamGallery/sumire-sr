@@ -4,6 +4,7 @@ import questShape from '@sumire-sr/protocol/gen/Solis_Common_Proto_Transaction_U
 import { decodeMessage, Reader, type Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 import { accounts, playerEntities, players } from '../db/schema.ts';
 import type { Executor } from '../db/tx.ts';
+import { rankingDivisionId } from '../profiles/sandbox/division.ts';
 import { publicUserIdOf } from './friendLinks.ts';
 import { decodeJsonSingletonBlob } from './playerState.ts';
 
@@ -31,12 +32,15 @@ export async function towerRanking(
     .from(players)
     .innerJoin(accounts, eq(accounts.id, players.accountId))
     .innerJoin(playerEntities, and(eq(playerEntities.playerId, players.id), eq(playerEntities.kind, 'User')))
-    .where(and(inArray(players.id, [...new Set([...floors.keys(), playerId])]), isNull(accounts.deletedAt)));
+    .where(and(inArray(players.id, [...new Set([...floors.keys(), playerId])]),
+      isNull(accounts.deletedAt), eq(accounts.isBanned, false)));
   const users = profiles.map(({ player, blob }) => ({
     player, user: decodeMessage(userShape, new Reader(Buffer.from(blob, 'base64'))), floor: floors.get(player.id) ?? 0,
   }));
-  const division = users.find(({ player }) => player.id === playerId)?.user.DivisionId;
-  const board = users.filter(({ user, floor }) => user.DivisionId === division && floor > 0)
+  const profile = users.find(({ player }) => player.id === playerId);
+  if (!profile) throw new Error('Quest:ListTowerRanking: missing user for ranking');
+  const division = rankingDivisionId(profile.user);
+  const board = users.filter(({ user, floor }) => rankingDivisionId(user) === division && floor > 0)
     .sort((a, b) => b.floor - a.floor || (a.player.id < b.player.id ? -1 : a.player.id > b.player.id ? 1 : 0));
   const self = board.findIndex(({ player }) => player.id === playerId);
   const page = board.slice(0, DISPLAY_COUNT);
@@ -60,7 +64,7 @@ export async function towerRanking(
       Rank: i + 1,
       QuestId: questIds[floor - 1],
       UserId: publicUserIdOf(player),
-      UserName: user.Name ?? player.name,
+      UserName: player.name,
       EmblemId: user.EmblemId,
       DeckName: decks.get(player.id)?.DeckName,
       Cards: decks.get(player.id)?.Cards,
