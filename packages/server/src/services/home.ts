@@ -159,8 +159,7 @@ function applySandboxHomeButtons(body: any): void {
   // friend request count defaults to zero and the caller fills in the real one.
   body.IsRemainingDiary = false;
   body.FriendAppliedCount = 0;
-  // Unclaimed VENUS rewards light the Task badge, and Tasks (Mission:List) are
-  // blocked in the sandbox. They stay claimable on the VENUS rank page.
+  // VENUS rewards are claimed on the rank page, outside the regular task catalog.
   body.HierarchyNotiInfo = {
     __msg: 'Solis.Common.Proto.Api.HierarchyNotiInfo',
     ...(body.HierarchyNotiInfo ?? {}),
@@ -357,11 +356,10 @@ register('Home:Enter', async (ctx) => {
 const FRESH_HOME_LOGIN = '00015.resp-plain.Home:Login.bin';
 
 /**
- * Tasks are not implemented in sandbox; the captured login mission progress in
- * UpdatedData pops the "Login once a day" task toast on every login.
+ * Replaying captured progress would show the "Login once a day" task toast
+ * on every login. Mission:List reads the player's own state.
  */
-function dropSandboxLoginMissions(decoded: any): void {
-  if (!isSandbox()) return;
+function dropCapturedLoginMissions(decoded: any): void {
   const updated = decoded.CommonResponse?.UpdatedData;
   if (updated) delete updated.Missions;
 }
@@ -386,7 +384,8 @@ register('Home:Login', async (ctx) => {
       const hasValue = fields!.adv !== undefined || fields!.remind !== undefined;
       const hasCorpusField =
         decoded.BirthdayAdvInfo !== undefined || decoded.BirthdayRemindInfo !== undefined;
-      if (!hasValue && !hasCorpusField) return corpus;
+      if (!hasValue && !hasCorpusField && !decoded.CommonResponse?.UpdatedData?.Missions?.length) return corpus;
+      dropCapturedLoginMissions(decoded);
       await applyBirthdayToHomeLogin(decoded, pl.id, fields!);
       const w = new Writer();
       encodeMessage(HomeLoginResponse, decoded, w);
@@ -394,7 +393,7 @@ register('Home:Login', async (ctx) => {
     }
     const decoded = decodeMessage(HomeLoginResponse, new Reader(Uint8Array.from(corpus)));
     if (pl && fields) await applyBirthdayToHomeLogin(decoded, pl.id, fields);
-    dropSandboxLoginMissions(decoded);
+    dropCapturedLoginMissions(decoded);
     const w = new Writer();
     encodeMessage(HomeLoginResponse, decoded, w);
     return Buffer.from(w.toBytes());
@@ -409,7 +408,7 @@ register('Home:Login', async (ctx) => {
     decoded.CommonResponse.UpdatedData.User = withPlayerIdentity(user ?? capturedUser, user);
   }
   if (pl) await applyBirthdayToHomeLogin(decoded, pl.id);
-  dropSandboxLoginMissions(decoded);
+  dropCapturedLoginMissions(decoded);
   // The stone balances come from the players columns (single source of truth),
   // never from the captured account: a fresh player may have spent the stones
   // the capture still shows.

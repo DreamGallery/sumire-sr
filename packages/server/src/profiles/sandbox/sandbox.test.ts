@@ -395,7 +395,7 @@ check('LIVE page entry (Quest:Top) reaches the quest catalog', !SANDBOX_BLOCKED_
 check('Shop page entry (Shop:List) is blocked', SANDBOX_BLOCKED_RPCS.has('Shop:List'));
 check('home Roulette button (Roulette:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Roulette:Top'));
 check('home Login Bonus button (LoginBonus:List) is blocked', SANDBOX_BLOCKED_RPCS.has('LoginBonus:List'));
-check('home Task button (Mission:List) is blocked', SANDBOX_BLOCKED_RPCS.has('Mission:List'));
+check('home Task button can list local missions', !SANDBOX_BLOCKED_RPCS.has('Mission:List'));
 check(
   'home VENUS UNION button (Guild:Top / Guild:List) is blocked',
   SANDBOX_BLOCKED_RPCS.has('Guild:Top') && SANDBOX_BLOCKED_RPCS.has('Guild:List'),

@@ -11,8 +11,6 @@ export const SANDBOX_BLOCKED_RPCS: ReadonlySet<string> = new Set([
   'Roulette:Top',
   // Home Login Bonus button.
   'LoginBonus:List',
-  // Home Task (missions) button.
-  'Mission:List',
   // Home VENUS UNION (guild) button.
   'Guild:Top',
   'Guild:List',

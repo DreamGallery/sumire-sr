@@ -281,6 +281,7 @@ register('User:Get', async (ctx) => {
   );
   out.Company = companyForResponse(out.Company, fresh);
   if (isSandbox()) {
+    // Mission:List supplies the current catalog. Avoid stale badges from the login template.
     out.Missions = [];
     // Every story episode is open to Story Photos; no Shoot Unlock Ticket needed.
     const stories = (out.Stories as Decoded[] | undefined) ?? [];

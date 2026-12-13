@@ -16,7 +16,38 @@ export const MISSION_STATUS_PROGRESS = 1;
 export const MISSION_STATUS_CLEAR = 2;
 export const MISSION_STATUS_NOT_RECEIVED = 3;
 
+export const REGULAR_CATEGORIES = [3, 1, 2];
+
+export function regularMission(master: Decoded) {
+  return REGULAR_CATEGORIES.includes(master.CategoryType) && !master.EventMissionId && !master.CompanyEnjoyCharacterId &&
+    !master.CompanyTrustMissionCategoryType && !master.CompanyEnjoyCharacterMissionCategoryType;
+}
+
+export function freshMission(master: Decoded, now: number): Decoded | undefined {
+  const tiers = Array.isArray(master.Progresses) ? master.Progresses as Decoded[] : [];
+  const positive = tiers.map(t => score64(t.Threshold)).filter(t => t > 0n);
+  if (!positive.length) return;
+  return {
+    __msg: USER_MISSION_MSG, MissionId: master.Id, CurrentThreshold: scoreValue(positive.reduce((a, b) => a < b ? a : b)),
+    Progress: 0, StatusType: MISSION_STATUS_PROGRESS, LastUpdateTime: now,
+  };
+}
+
+/** Daily at midnight JST and weekly on Monday at midnight JST. */
+export function missionPeriod(category: number, millis: number): number {
+  const day = Math.floor((millis + 9 * 3600000) / 86400000);
+  if (category === 1) return day;
+  if (category === 2) return Math.floor((day + 3) / 7);
+  return 0;
+}
+
+export function missionExpired(category: number, row: Decoded, now: number): boolean {
+  const previous = Number(row.LastUpdateTime ?? 0);
+  return previous > 0 && missionPeriod(category, previous) !== missionPeriod(category, now);
+}
+
 export const MissionType = {
+  LoginTotalCount: 2,
   MissionClearCount: 3,
   QuestMainClearCount: 5,
   QuestContestClearCount: 6,
@@ -25,8 +56,13 @@ export const MissionType = {
   QuestAllClearCount: 11,
   CardLevelUpCount: 12,
   ContestTotalScoreAchievement: 26,
+  PhotoShootTotalCount: 34,
+  PointGoldTotalAmount: 36,
+  ManagerLevelAchievement: 48,
   QuestSubTowerClearCount: 52,
   CharacterQuestAllClearCount: 66,
+  CharacterStartActivityFanEventCount: 69,
+  CharacterStartActivityRefreshmentCount: 71,
   QuestAllScoreAchievement: 75,
   CharacterQuestContestScoreAchievement: 80,
   AreaAllMainQuestClearCountAchievement: 82,
@@ -70,13 +106,20 @@ async function updateUserMissions(
   targetIds: string[],
   exec: Executor,
 ): Promise<Decoded[]> {
-  const active = (await listElements(playerId, 'Missions', exec)).filter(missionCanProgress);
-  if (active.length === 0) return [];
+  const stored = await listElements(playerId, 'Missions', exec);
+  if (!stored.length) return [];
   if (score64(amount) <= 0n) throw new Error('mission progress amount must be positive');
   const masters = new Map((await listMissions()).map((row) => [String(row.Id), row as unknown as Decoded]));
-  const userById = new Map(active.map((row) => [String(row.MissionId), row]));
-
   const now = Date.now();
+  // A play may arrive before the first Mission:List of the new period.
+  const active: Decoded[] = [];
+  for (const row of stored) {
+    const master = masters.get(String(row.MissionId));
+    const current = master && regularMission(master) && missionExpired(master.CategoryType, row, now)
+      ? freshMission(master, now) : row;
+    if (current && missionCanProgress(current)) active.push(current);
+  }
+  const userById = new Map(active.map((row) => [String(row.MissionId), row]));
   const changed = new Map<string, Decoded>();
   let completed: string[] = [];
   for (const mission of active) {
