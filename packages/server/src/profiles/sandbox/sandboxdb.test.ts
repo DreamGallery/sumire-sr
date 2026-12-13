@@ -1028,6 +1028,13 @@ try {
 check('a showcase toy gacha exists in master', Boolean(toyGacha));
 check('showcase toy gacha draw is not implemented', isNotImplementedError(toyDrawError), String(toyDrawError));
 const homeEnter = await rpc('Home:Enter', token, {});
+const training = await rpc('Exercise:Top', token, {});
+const lessons = (training.Exercises ?? []) as { Unlocked?: boolean }[];
+check('home shows training for a playable lesson', !!homeEnter.ExistsUnclearedExercise && lessons.some(l => l.Unlocked));
+await putElements(playerId, 'Quests', readStructuredRows('Exercise').map(lesson => ({
+  QuestId: String(lesson.QuestId), LastClearedTime: Date.now(),
+})));
+check('training shortcut clears after the last lesson', !(await rpc('Home:Enter', token, {})).ExistsUnclearedExercise);
 const homeGachaIds = ((homeEnter.GachaInfos ?? []) as Record<string, unknown>[]).map((g) => String(g.Id));
 check('Home:Enter still lists gachas', homeGachaIds.length > 0, homeGachaIds.length);
 check('Home:Enter lists no showcase toy gacha', !homeGachaIds.includes(String(toyGacha?.Id)), homeGachaIds.filter((id) => id.startsWith('gacha-toy')));

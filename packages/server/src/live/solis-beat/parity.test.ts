@@ -4,7 +4,7 @@ import test from 'node:test';
 import { photoFitsCharacter } from '../equipment.ts';
 import type { PreparedLiveInput } from '../input.ts';
 import { emptyCardData } from '../legacy/engine.ts';
-import { prepareSolisBeat } from './engine.ts';
+import { prepareSolisBeat, simulate } from './engine.ts';
 import { simulateBattleLive } from './battle.ts';
 import { GoRand } from './random.ts';
 import { staminaScoreRate } from './scoreMath.ts';
@@ -88,19 +88,72 @@ test('paid stamina preserves the reference rounding at high skill rates', () => 
   assert.equal(staminaScoreRate(9_007_199_254_740_993n, 1061n), 9_650_969_676_329_458n);
 });
 
-test('each service match owns its master tables', () => {
+function serviceInput(): PreparedLiveInput {
   const cards = Array.from({ length: 5 }, (_, i) => ({ Index: i + 1, CardId: 'card-' + i }));
-  const input: PreparedLiveInput = {
+  return {
     Quest: { Id: 'first' }, Setting: {}, Chart: [], Pressure: {}, music: { Id: 'music' },
     Users: [{ UserDeck: { Cards: cards } }], Cards: new Map(cards.map(c => [c.Index, emptyCardData()])),
     Skills: new Map(), Efficacies: new Map(), Triggers: new Map(), Targets: new Map(),
     AudienceAdvantages: [], ComboAdvantages: [], StaminaConsumption: [], referenceChart: [],
     characters: [], advantage: null, Seed: 1n,
   };
+}
+
+test('each service match owns its master tables', () => {
+  const input = serviceInput();
   const first = prepareSolisBeat(input);
   const second = prepareSolisBeat({ ...input, Quest: { Id: 'second' } });
   assert.deepEqual([...first.master.Quests.keys()], ['first']);
   assert.deepEqual([...second.master.Quests.keys()], ['second']);
+});
+
+function exerciseInput() {
+  const input = serviceInput();
+  input.Quest = {
+    Id: 'qt-exercise-basic-01', AreaId: 'area-exercise', MusicId: 'music', MusicChartPatternId: 'chart',
+    MentalThreshold: 1, BeatVocalWeightPermil: 1000,
+  };
+  input.Chart = [{ Type: 1, Number: 1 }, { Type: 1, Number: 2 }];
+  input.Seed = 240n;
+  input.BeatScoreCoefficientPermil = 57;
+  input.DisableBaseCriticalRate = true;
+  for (const card of input.Users[0].UserDeck!.Cards!) {
+    card.Vocal = 1000;
+    card.Technique = 100;
+    card.Mental = 100;
+  }
+  return input;
+}
+
+test('Exercise alone uses the lesson coefficient and can suppress natural criticals', () => {
+  const input = exerciseInput();
+  const lesson = prepareSolisBeat(input);
+  assert.equal(lesson.input.BeatRatePermille, 57n);
+  assert.equal(lesson.input.RNGSeed, 240n);
+  const report = simulate(input, lesson);
+  assert.deepEqual(simulate(input), report);
+  assert.equal(report.UserInfos?.[0].UserResult?.CriticalCount, 0);
+  assert.ok(report.UserInfos?.[0].UserDeck?.Cards?.every(c => c.Technique === 100));
+  assert.ok(report.Charts?.every(chart => chart.Beats?.every(b => Number(b.Score) >= 54 && Number(b.Score) <= 59)));
+  const later = simulate({ ...input, DisableBaseCriticalRate: false });
+  assert.ok(Number(later.UserInfos?.[0].UserResult?.CriticalCount) > 0);
+  const normal = { ...input, Quest: { ...input.Quest, AreaId: 'area-main', Id: 'qt-main' } };
+  assert.deepEqual(simulate(normal), simulate({ ...normal, DisableBaseCriticalRate: false, BeatScoreCoefficientPermil: 0 }));
+  assert.throws(() => prepareSolisBeat({ ...input, BeatScoreCoefficientPermil: 4001 }), /coefficient/);
+});
+
+test('a lesson without natural criticals still applies a critical rate buff', () => {
+  const input = exerciseInput();
+  input.Chart[0] = { Type: 2, Position: 1, Number: 1 };
+  input.Users[0].UserDeck!.Cards![0].Skills = [{ Index: 1, SkillId: 'buff', SkillLevel: 1 }];
+  input.Skills.set('buff', {
+    Id: 'buff', CategoryType: 2, Levels: [{ Level: 1, ProbabilityPermil: 1000, SkillDetails: [{ EfficacyId: 'rate' }] }],
+  });
+  input.Targets.set('target-self', { Id: 'target-self', Type: 1 });
+  input.Efficacies.set('rate', {
+    Id: 'rate', Type: 19, Grade: 20, MaxGrade: 20, SkillTargetId: 'target-self', Description: '[8ビート]',
+  });
+  assert.deepEqual(simulate(input).Charts?.[1].Beats?.map(b => b.IsCritical), [true, false, false, false, false]);
 });
 
 test('photo eligibility uses the character on the card and accepts unrestricted photos', () => {

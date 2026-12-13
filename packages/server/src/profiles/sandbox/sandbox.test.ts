@@ -400,7 +400,7 @@ check(
   'home VENUS UNION button (Guild:Top / Guild:List) is blocked',
   SANDBOX_BLOCKED_RPCS.has('Guild:Top') && SANDBOX_BLOCKED_RPCS.has('Guild:List'),
 );
-check('home Manager Training button (Exercise:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Exercise:Top'));
+check('Manager Training lists local lessons', !SANDBOX_BLOCKED_RPCS.has('Exercise:Top'));
 check('home Invite Code button (Invite:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Invite:Top'));
 check('Exchange can open the catalog', !SANDBOX_BLOCKED_RPCS.has('Exchange:List'));
 check(

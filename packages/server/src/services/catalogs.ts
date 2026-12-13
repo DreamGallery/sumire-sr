@@ -1,8 +1,11 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import ExchangeListResponse from '@sumire-sr/protocol/gen/Solis_Common_Proto_Api_ExchangeListResponse.ts';
 import { decodeMessage, Reader, type Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 import { db } from '../db/client.ts';
 import { withPlayerTx, type Executor } from '../db/tx.ts';
-import { getCard, getCostume, getItem, getPhotoPose, getPhotoRecipe, listRewardsByIds } from '../master/index.ts';
+import { readStructuredRows, STRUCTURED_DIR } from '../db/masterTables.ts';
+import { getArea, getCard, getCostume, getItem, getPhotoPose, getPhotoRecipe, listRewardsByIds } from '../master/index.ts';
 import { applyGrants, parseInlineRewardRef, parseRewardRef, type Grant } from '../master/reward.ts';
 import { accountOf, commonResponse, playerForAccount } from './activity.ts';
 import { ConditionEvaluator } from './conditions.ts';
@@ -10,7 +13,7 @@ import { AppRpcError, ERROR_ACTION, ERROR_CODE, NotImplementedError } from './er
 import { register } from './handlers.ts';
 import { getItemAmount, spendItem } from './inventory.ts';
 import { incrementPurchase, listPurchaseCounts } from './purchases.ts';
-import { listElements } from './playerState.ts';
+import { getSingleton, listElements } from './playerState.ts';
 import { getCorpusResponses } from './replay/corpus.ts';
 
 // Only the published catalog comes from the data pack. Never pass through a
@@ -186,3 +189,50 @@ register('Exchange:Execute', async ctx => {
     };
   });
 }, { ownsState: true });
+
+// Exercise:Top includes the first seven lessons even before they unlock.
+const INITIAL_EXERCISE_COUNT = 7;
+export const EXERCISE_DECKS = 'ExerciseDecks';
+
+export async function exerciseCatalog(conditions: ConditionEvaluator) {
+  if (!existsSync(join(STRUCTURED_DIR, 'Exercise.json'))) return;
+  const lessons = readStructuredRows('Exercise');
+  const area = await getArea('area-exercise');
+  if (!area || !(await conditions.satisfied(area.ViewConditionId))) return null;
+  const unlocked = await conditions.satisfied(area.UnlockConditionId);
+  await conditions.prime(lessons.flatMap(row => [
+    String(row.ViewConditionId ?? ''), String(row.UnlockConditionId ?? ''),
+  ]));
+  const exercises: Decoded[] = [];
+  let uncleared = false;
+  for (const lesson of lessons) {
+    if (!lesson.Id || !(await conditions.satisfied(String(lesson.ViewConditionId ?? '')))) continue;
+    const available = unlocked && await conditions.satisfied(String(lesson.UnlockConditionId ?? ''));
+    // The initial catalog only includes the first group. Later lessons follow
+    // their own clear prerequisites, which need not be adjacent lesson IDs.
+    if (!available && Number(lesson.Order) > INITIAL_EXERCISE_COUNT) continue;
+    if (available && lesson.QuestId && !uncleared) {
+      uncleared = !(await conditions.hasClearedQuest(String(lesson.QuestId)));
+    }
+    exercises.push({
+      __msg: 'Solis.Common.Proto.Api.ExerciseInfo', ExerciseId: lesson.Id, Unlocked: available,
+    });
+  }
+  return { exercises, lessons, uncleared };
+}
+
+export async function hasUnclearedExercise(conditions: ConditionEvaluator): Promise<boolean> {
+  return (await exerciseCatalog(conditions))?.uncleared ?? false;
+}
+
+register('Exercise:Top', async ctx => {
+  const player = await playerForAccount(accountOf(ctx), ctx.name);
+  const catalog = await exerciseCatalog(new ConditionEvaluator(player.id, Date.now()));
+  if (catalog === null) throw new Error('Exercise:Top: area unavailable');
+  if (!catalog) throw new NotImplementedError(ctx.name);
+  const decks = await getSingleton(player.id, EXERCISE_DECKS);
+  for (const info of catalog.exercises) {
+    if (info.Unlocked) info.Positions = decks?.[info.ExerciseId] ?? [];
+  }
+  return { __msg: ctx.responseShape, Exercises: catalog.exercises, CommonResponse: commonResponse({}) };
+});

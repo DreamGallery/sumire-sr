@@ -27,6 +27,7 @@ import { activePromotionForHome, promotionInfoForHome } from './activityPromotio
 import { refreshInfoForHome } from './activityCatalog.ts';
 import { fanEventInfoForHome } from './fanEvent.ts';
 import { ConditionEvaluator } from './conditions.ts';
+import { hasUnclearedExercise } from './catalogs.ts';
 import { loadHierarchyStanding } from './hierarchy.ts';
 import { isSandbox } from '../profile.ts';
 import { db } from '../db/client.ts';
@@ -94,6 +95,7 @@ async function applyPlayerActivityCatalogs(body: Decoded, playerId: string, skip
   await withPlayerTx(playerId, async (tx) => {
     const now = Date.now();
     const evaluator = new ConditionEvaluator(playerId, now, tx);
+    body.ExistsUnclearedExercise = await hasUnclearedExercise(evaluator);
     body.FanEventInfo = await fanEventInfoForHome(playerId, now, evaluator, tx, skipUpdate);
     if (!isSandbox()) {
       body.PromotionInfo = await promotionInfoForHome(playerId, now, tx);
@@ -133,17 +135,16 @@ async function dropSandboxToyGachas(body: any): Promise<void> {
 }
 
 /**
- * The sandbox does not serve the home Roulette, VENUS UNION (guild), Manager
- * Training or Invite Code features. The corpus capture still carries an empty
+ * The sandbox does not serve the home Roulette, VENUS UNION (guild) or
+ * Invite Code features. The corpus capture still carries an empty
  * `RouletteInfo` message (which the client reads as "roulette open"), a
- * `GvgInfo` block and positive exercise/invite flags, so those buttons would
- * appear and lead nowhere. Drop or clear them alongside the event overrides.
+ * `GvgInfo` block and positive invite flags, so those buttons would
+ * show unrelated notifications. Drop them alongside the event overrides.
  */
 function applySandboxHomeButtons(body: any): void {
   if (!isSandbox()) return;
   delete body.RouletteInfo;
   delete body.GvgInfo;
-  body.ExistsUnclearedExercise = false;
   body.HasCanReceiveInviteHostRewards = false;
   // Drop captured Shop and Exchange notification badges.
   delete body.NotiStoneShopItem;
