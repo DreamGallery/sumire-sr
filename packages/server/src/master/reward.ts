@@ -1,6 +1,7 @@
 import { enumValues } from '@sumire-sr/protocol/gen/enums.ts';
 import { db } from '../db/client.ts';
 import { type Executor } from '../db/tx.ts';
+import { score64, scoreValue } from '../live/score64.ts';
 import { getReward, getPhotoAllInOne, getManagerLevel, getMaxManagerLevel } from '../master/index.ts';
 import { getCard, getItemAmount, grantCard, grantItem } from '../services/inventory.ts';
 import { applyCardBloomPt, RESOURCE_BLOOM_PT, RESOURCE_RARITY_EXP } from '../services/cardBloom.ts';
@@ -52,7 +53,6 @@ const COLLECTION_GRANTS: Record<number, { field: string; key: string; msg: strin
   5: { field: 'Costumes', key: 'CostumeId', msg: 'Solis.Common.Proto.Transaction.UserCostume' },
   17: { field: 'Emblems', key: 'EmblemId', msg: 'Solis.Common.Proto.Transaction.UserEmblem' },
   26: { field: 'Decorations', key: 'DecorationId', msg: 'Solis.Common.Proto.Transaction.UserDecoration' },
-  27: { field: 'PhotoRecipes', key: 'PhotoRecipeId', msg: 'Solis.Common.Proto.Transaction.UserPhotoRecipe' },
   28: { field: 'Hairs', key: 'HairId', msg: 'Solis.Common.Proto.Transaction.UserHair' },
   34: { field: 'PhotoPoses', key: 'PhotoPoseId', msg: 'Solis.Common.Proto.Transaction.UserPhotoPose' },
 };
@@ -76,6 +76,7 @@ export const SUPPORTED_GRANT_TYPES: ReadonlySet<number> = new Set([
   21, // PhotoGift (documented zero-delivery gap)
   24, // CardRarityExp (contest / race panel per-card rarity exp)
   25, // CardBloomPt
+  27, // PhotoRecipe
   22, // HierarchyFixedPoint
   23, // HierarchyVariablePoint
   29, // ActivatePhotoShootingStoryTicket (documented zero-delivery gap)
@@ -255,6 +256,8 @@ export async function applyGrants(
   const points: Decoded[] = [];
   const results: Decoded[] = [];
   const collections = new Map<string, Decoded[]>();
+  const recipes = new Map<string, Decoded>();
+  let ownedRecipes: Map<string, Decoded> | undefined;
   const cards: Decoded[] = [];
   const photos: Decoded[] = [];
   // Card grants also spawn the card's idol + default cosmetics (see
@@ -387,6 +390,18 @@ export async function applyGrants(
         hairs.push(...bloom.hairs);
         break;
       }
+      case 27: {
+        // A zero-count recipe remains in the collection after the last copy is used.
+        ownedRecipes ??= new Map((await listElements(playerId, 'PhotoRecipes', exec)).map(r => [r.PhotoRecipeId, r]));
+        const recipe: Decoded = recipes.get(g.resourceId) ?? ownedRecipes.get(g.resourceId) ?? {
+          __msg: 'Solis.Common.Proto.Transaction.UserPhotoRecipe', PhotoRecipeId: g.resourceId,
+        };
+        const before = score64(recipe.Amount);
+        recipe.Amount = scoreValue(before + score64(g.amount));
+        recipes.set(g.resourceId, recipe);
+        results.push({ ...result(g, scoreValue(before), recipe.Amount), IsNew: before === 0n });
+        break;
+      }
       case 7: {
         // PhotoAllInOne: mint a photo from the master template into the
         // player's Photos collection (grant the template, ignore amount).
@@ -440,6 +455,11 @@ export async function applyGrants(
     }
   }
 
+  if (recipes.size) {
+    const rows = [...recipes.values()];
+    await putElements(playerId, 'PhotoRecipes', rows, exec);
+    collections.set('PhotoRecipes', rows);
+  }
   const updated: Decoded = { __msg: UPDATED_MSG } as Decoded;
   if (items.length) updated.Items = items;
   if (points.length) updated.Points = points;
@@ -495,7 +515,7 @@ function mergeCollection(field: string, base: Decoded[], extra: Decoded[]): Deco
   return out;
 }
 
-function result(g: Grant, before: number, after: number): Decoded {
+function result(g: Grant, before: number | string, after: number | string): Decoded {
   return {
     __msg: REWARD_RESULT_MSG,
     ResourceType: g.resourceType,

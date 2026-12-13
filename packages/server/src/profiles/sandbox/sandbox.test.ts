@@ -402,7 +402,7 @@ check(
 );
 check('home Manager Training button (Exercise:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Exercise:Top'));
 check('home Invite Code button (Invite:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Invite:Top'));
-check('home Exchange button (Exchange:List) is blocked', SANDBOX_BLOCKED_RPCS.has('Exchange:List'));
+check('Exchange can open the catalog', !SANDBOX_BLOCKED_RPCS.has('Exchange:List'));
 check(
   'accessory screens (Enhance / LimitBreak / Sell) are blocked',
   ['Accessory:Enhance', 'Accessory:LimitBreak', 'Accessory:Sell'].every((name) =>

@@ -144,7 +144,7 @@ function applySandboxHomeButtons(body: any): void {
   delete body.GvgInfo;
   body.ExistsUnclearedExercise = false;
   body.HasCanReceiveInviteHostRewards = false;
-  // Shop and Exchange are blocked, so drop the data that lights their "!" badges.
+  // Drop captured Shop and Exchange notification badges.
   delete body.NotiStoneShopItem;
   delete body.NotiNormalShopItem;
   delete body.NotiShowcaseShopItem;

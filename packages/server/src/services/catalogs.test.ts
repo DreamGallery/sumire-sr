@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { nextExchangeReset } from './catalogs.ts';
 import { freshMission, missionExpired, missionPeriod, regularMission } from './missionProgress.ts';
 import { compactUpdated, questStartRankPatterns, questStartScoreRank } from './quest.ts';
 
-test('JST day and week boundaries are half-open', () => {
+test('JST day, week and month boundaries are half-open', () => {
   const monday = Date.parse('2026-12-13T15:00:00Z');
   for (const category of [1, 2]) {
+    assert.equal(nextExchangeReset(category, monday - 1), monday);
     assert.ok(missionExpired(category, { LastUpdateTime: monday - 1 }, monday));
     assert.equal(missionPeriod(category, monday - 1) + 1, missionPeriod(category, monday));
     assert.equal(missionExpired(category, { LastUpdateTime: monday }, monday), false);
   }
+  assert.equal(nextExchangeReset(2, monday), monday + 7 * 86400000);
   const jan = Date.parse('2026-12-31T15:00:00Z');
+  assert.equal(nextExchangeReset(3, jan - 1), jan);
+  assert.equal(nextExchangeReset(3, jan), Date.parse('2027-01-31T15:00:00Z'));
+  assert.equal(nextExchangeReset(4, jan), 0);
   assert.equal(missionExpired(3, { LastUpdateTime: monday }, jan), false);
 });
 

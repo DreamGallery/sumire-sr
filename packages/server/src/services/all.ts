@@ -12,6 +12,7 @@ import './loginBonus.ts';
 import './gift.ts';
 import './gacha.ts';
 import './shop.ts';
+import './catalogs.ts';
 import './market.ts';
 import './salary.ts';
 import './costume.ts';

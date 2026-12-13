@@ -55,14 +55,16 @@ export async function incrementPurchase(
   kind: string,
   itemKey: string,
   exec: Executor = db,
+  amount = 1,
 ): Promise<number> {
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('invalid purchase count');
   const [row] = await exec
     .insert(playerPurchases)
-    .values({ id: randomUUID(), playerId, kind, itemKey, count: 1 })
+    .values({ id: randomUUID(), playerId, kind, itemKey, count: amount })
     .onConflictDoUpdate({
       target: [playerPurchases.playerId, playerPurchases.kind, playerPurchases.itemKey],
-      set: { count: sql`${playerPurchases.count} + 1`, updatedAt: new Date() },
+      set: { count: sql`${playerPurchases.count} + ${amount}`, updatedAt: new Date() },
     })
     .returning({ count: playerPurchases.count });
-  return row?.count ?? 1;
+  return row?.count ?? amount;
 }

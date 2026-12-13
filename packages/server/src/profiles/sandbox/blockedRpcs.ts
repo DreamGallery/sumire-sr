@@ -18,8 +18,6 @@ export const SANDBOX_BLOCKED_RPCS: ReadonlySet<string> = new Set([
   'Exercise:Top',
   // Home Invite Code button.
   'Invite:Top',
-  // Home Exchange button.
-  'Exchange:List',
   // Accessory screens (accessories are removed from the sandbox inventory).
   'Accessory:Enhance',
   'Accessory:LimitBreak',
