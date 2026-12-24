@@ -19,7 +19,7 @@ const REFRESH_MSG = 'Solis.Common.Proto.Api.Refresh';
 const REFRESH_LEVEL_MSG = 'Solis.Common.Proto.Api.RefreshLevel';
 export const FAN_EVENT_FIELD = 'ActivityFanEventInfo';
 export const FAN_EVENT_RUN = 'ActivityFanEventRun';
-export const FAN_EVENT_RANKINGS = 'ActivityFanEventRankings';
+export { FAN_EVENT_RANKINGS } from './rankingProjection.ts';
 export const REFRESH_FIELD = 'ActivityRefreshInfo';
 export const REFRESH_RUN = 'ActivityRefreshRun';
 const EFFECT_REFRESH_GOLD_CONSUMPTION_DOWN = 3001;

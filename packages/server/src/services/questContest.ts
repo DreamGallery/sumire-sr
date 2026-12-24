@@ -1,28 +1,14 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
-import userShape from '@sumire-sr/protocol/gen/Solis_Common_Proto_Transaction_User.ts';
-import questShape from '@sumire-sr/protocol/gen/Solis_Common_Proto_Transaction_UserQuest.ts';
-import { decodeMessage, Reader, type Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
-import { accounts, playerEntities, players } from '../db/schema.ts';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
+import { playerEntities } from '../db/schema.ts';
 import type { Executor } from '../db/tx.ts';
 import { listQuestContestRankingSeasons } from '../master/index.ts';
 import { score64, scoreValue, type LiveInteger } from '../live/score64.ts';
-import { rankingDivisionId } from '../profiles/sandbox/division.ts';
-import { publicUserIdOf } from './friendLinks.ts';
+import { rejectRequest } from './errors.ts';
 import { decodeJsonSingletonBlob, getSingleton, putSingleton } from './playerState.ts';
+import { DISPLAY_COUNT, playerDivision, rankingPlayers, rankingSource } from './rankingPlayers.ts';
 
-// QuestRankingDisplayNum and QuestRankingLiveReplayableNum in Setting.
-const DISPLAY_COUNT = 100;
 const REPLAY_COUNT = 100;
-
-type Entry = {
-  id: string;
-  userId: string;
-  name: string;
-  emblemId: string;
-  score: bigint;
-  seasonScore: bigint;
-};
 
 function bestKey(questId: string) {
   return 'QuestBestLiveResult:' + questId;
@@ -44,47 +30,6 @@ export async function saveContestBest(playerId: string, questId: string, replay:
   }, tx);
 }
 
-async function entries(playerId: string, questId: string, tx: Executor, seasonId?: string): Promise<Entry[]> {
-  const self = await getSingleton(playerId, 'User', tx);
-  if (!self) throw new Error('Quest: missing user for contest ranking');
-  const profiles = alias(playerEntities, 'profiles');
-  const rows = await tx.select({ player: players, user: profiles.blob, quest: playerEntities.blob })
-    .from(playerEntities)
-    .innerJoin(players, eq(players.id, playerEntities.playerId))
-    .innerJoin(accounts, eq(accounts.id, players.accountId))
-    .innerJoin(profiles, and(eq(profiles.playerId, players.id), eq(profiles.kind, 'User')))
-    .where(and(eq(playerEntities.kind, 'Quests'), eq(playerEntities.entityKey, questId),
-      isNull(accounts.deletedAt), eq(accounts.isBanned, false)));
-  const board: Entry[] = [];
-  const division = rankingDivisionId(self) ?? '';
-  for (const row of rows) {
-    const user = decodeMessage(userShape, new Reader(Buffer.from(row.user, 'base64')));
-    if ((rankingDivisionId(user) ?? '') !== division) continue;
-    const quest = decodeMessage(questShape, new Reader(Buffer.from(row.quest, 'base64')));
-    const score = score64(quest.HighestScore);
-    if (score === 0n) continue;
-    board.push({
-      id: row.player.id, userId: publicUserIdOf(row.player), name: user.Name ?? row.player.name,
-      emblemId: user.EmblemId, score,
-      seasonScore: seasonId && quest.CurrentRankingSeasonID === seasonId ? score64(quest.CurrentRankingHighestScore) : 0n,
-    });
-  }
-  return board;
-}
-
-function precedes(score: bigint, id: string, otherScore: bigint, otherId: string) {
-  return score > otherScore || (score === otherScore && id < otherId);
-}
-
-function position(board: Entry[], playerId: string, score: bigint, field: 'score' | 'seasonScore') {
-  if (score === 0n) return 0;
-  let place = 1;
-  for (const row of board) {
-    if (row.id !== playerId && precedes(row[field], row.id, score, playerId)) place++;
-  }
-  return place;
-}
-
 export async function contestPlacements(
   playerId: string, previous: Decoded, cleared: boolean, score: LiveInteger, now: number, tx: Executor,
 ) {
@@ -92,13 +37,12 @@ export async function contestPlacements(
   const season = seasons.filter(s => s.Id && s.StartTime != null && s.StartTime <= now)
     .sort((a, b) => Number(b.StartTime) - Number(a.StartTime))[0];
   if (!season) throw new Error('Quest:Start: no active contest season');
-  // Different players may clear the same song concurrently. Serialize the
-  // placement and the one-time rank rewards until the new record is visible.
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'contest:' + previous.QuestId}, 0))`);
-  const board = await entries(playerId, previous.QuestId, tx, season.Id);
+  const division = await playerDivision(playerId, 'Quest:Start', tx);
+  const source = rankingSource(division, 'Quests', previous.QuestId);
   const best = score64(previous.HighestScore);
   const start = Number(season.StartTime);
-  if (previous.CurrentRankingSeasonID !== season.Id) {
+  const changedSeason = previous.CurrentRankingSeasonID !== season.Id;
+  if (changedSeason) {
     const legacy = !previous.CurrentRankingSeasonID;
     if (!legacy || !(previous.CurrentRankingHighestScoreTime >= start)) {
       previous.CurrentRankingHighestScore = 0;
@@ -109,40 +53,78 @@ export async function contestPlacements(
       previous.CurrentRankingHighestScoreTime = previous.HighestScoreTime;
     }
     previous.CurrentRankingSeasonID = season.Id;
-    previous.CurrentRankingHighestRank = position(board, playerId, score64(previous.CurrentRankingHighestScore), 'seasonScore');
   }
+  const oldSeason = score64(previous.CurrentRankingHighestScore);
+  const oldSeasonTime = previous.CurrentRankingHighestScoreTime ?? 0;
   const value = cleared ? score64(score) : 0n;
   if (value > score64(previous.CurrentRankingHighestScore)) {
     previous.CurrentRankingHighestScore = score;
     previous.CurrentRankingHighestScoreTime = now;
   }
-  const seasonRank = position(board, playerId, score64(previous.CurrentRankingHighestScore), 'seasonScore');
-  if (cleared && (!previous.CurrentRankingHighestRank || seasonRank < previous.CurrentRankingHighestRank)) {
-    previous.CurrentRankingHighestRank = seasonRank;
-  }
-  return {
-    before: position(board, playerId, best, 'score'),
-    after: position(board, playerId, value > best ? value : best, 'score'),
-    seasonRank,
+  const current = score64(previous.CurrentRankingHighestScore);
+  // Compare both lifetime and seasonal records in one snapshot. Acquire the
+  // lock in a separate statement so a waiting transaction sees the new score.
+  const lock = JSON.stringify(['contest', division, previous.QuestId]);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
+  const position = (field: 'score' | 'season_score', points: bigint, at: number) => {
+    if (!points) return sql`0`;
+    const column = sql.identifier(field);
+    const time = sql.identifier(field === 'score' ? 'achieved' : 'season_time');
+    return sql`1 + (count(*) filter (where ${column} > ${String(points)}::bigint
+      or (${column} = ${String(points)}::bigint and (${time}, id collate "C") < (${at}::bigint, ${playerId}))))::int`;
   };
+  const before = position('score', best, previous.HighestScoreTime ?? 0);
+  const after = value > best ? position('score', value, now) : before;
+  const [ranks] = await tx.execute<{ prior: number; next: number; old_season: number; season: number }>(sql`
+    select ${before} as prior, ${after} as next,
+           ${position('season_score', oldSeason, oldSeasonTime)} as old_season,
+           ${position('season_score', current, previous.CurrentRankingHighestScoreTime ?? 0)} as season
+    from (
+      -- Pre-season saves have no season ID. Apply the same timestamp
+      -- checks to peers that we applied to the player above.
+      select id, score, achieved,
+             case when use_best then achieved else recorded_time end as season_time,
+             case when use_best then score else recorded end as season_score
+      from (
+        select *, legacy and achieved >= ${start} and score > recorded as use_best
+        from (
+          select id, score, achieved, stats->>'season' = '' as legacy,
+                 (stats->>'seasonTime')::bigint as recorded_time,
+                 case when stats->>'season' = ${season.Id}
+                   or (stats->>'season' = '' and (stats->>'seasonTime')::bigint >= ${start})
+                   then (stats->>'seasonScore')::bigint else 0 end as recorded
+          from (${source}) scores where id <> ${playerId}
+        ) eligible
+      ) records
+    ) peers
+    group by ()
+  `);
+  if (changedSeason) previous.CurrentRankingHighestRank = ranks.old_season;
+  if (cleared && (!previous.CurrentRankingHighestRank || ranks.season < previous.CurrentRankingHighestRank)) {
+    previous.CurrentRankingHighestRank = ranks.season;
+  }
+  return { before: ranks.prior, after: ranks.next, seasonRank: ranks.season };
 }
 
+// The public board and its replay track the lifetime best across seasons.
 async function leaderboard(playerId: string, questId: string, tx: Executor) {
-  const board = await entries(playerId, questId, tx);
-  return board.sort((a, b) => a.id === b.id ? 0 : precedes(a.score, a.id, b.score, b.id) ? -1 : 1);
+  const rows = await rankingPlayers(playerId, 'Quest', tx, 'Quests', questId);
+  return rows.map(({ player, user, userId, score, rank }) => ({
+    id: player.id, userId, score, rank, name: user.Name ?? player.name, emblemId: user.EmblemId,
+  }));
 }
 
 export async function contestRanking(playerId: string, questId: string, tx: Executor) {
   const board = await leaderboard(playerId, questId, tx);
-  const self = board.findIndex(row => row.id === playerId);
+  const self = board.find(row => row.id === playerId);
   const page = board.slice(0, DISPLAY_COUNT);
   const decks = await tx.select({ owner: playerEntities.playerId, blob: playerEntities.blob })
     .from(playerEntities).where(and(eq(playerEntities.kind, deckKey(questId)),
       inArray(playerEntities.playerId, page.map(row => row.id))));
   const byOwner = new Map(decks.map(row => [row.owner, decodeJsonSingletonBlob(row.blob)]));
   return {
-    SelfHighestRank: self + 1,
-    SelfScore: scoreValue(board[self]?.score),
+    SelfHighestRank: self?.rank ?? 0,
+    SelfScore: scoreValue(self?.score),
     Ranks: page.map((row, index) => {
       const deck = byOwner.get(row.id);
       const matches = deck && score64(deck.Score) === row.score;
@@ -165,5 +147,5 @@ export async function contestReplay(playerId: string, questId: string, userId: s
     const replay = await getSingleton(row.id, bestKey(questId), tx);
     if (replay && score64(replay.Result?.UserInfos?.[0]?.UserResult?.Score) === row.score) return replay;
   }
-  throw new Error('Quest:GetRankingLiveResult: live result is not available');
+  rejectRequest('Quest:GetRankingLiveResult: live result is not available');
 }

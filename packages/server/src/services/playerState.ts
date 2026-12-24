@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
+import { rankingProjection } from './rankingProjection.ts';
 import { db } from '../db/client.ts';
 import { type Executor } from '../db/tx.ts';
 import { playerEntities, players } from '../db/schema.ts';
@@ -308,8 +309,20 @@ async function insertElements(
     entityKey: keyOf(spec, el) ?? `#${startOrdinal + i}`,
     ordinal: startOrdinal + i,
     blob: encodeElement(spec.shape, el),
+    ranking: rankingProjection(spec.field, el),
   }));
-  await exec.insert(playerEntities).values(rows).onConflictDoNothing();
+  await insertRows(rows, exec, true);
+}
+
+// The full sandbox recipe collection exceeds postgres-js' bind limit in
+// one statement. Keep each insert below the same budget as the master seed.
+async function insertRows(rows: (typeof playerEntities.$inferInsert)[], exec: Executor, ignoreConflicts = false) {
+  const batch = 4000;
+  for (let i = 0; i < rows.length; i += batch) {
+    const insert = exec.insert(playerEntities).values(rows.slice(i, i + batch));
+    if (ignoreConflicts) await insert.onConflictDoNothing();
+    else await insert;
+  }
 }
 
 /** Replace or append elements of a collection, matching on the identity key. */
@@ -339,9 +352,10 @@ async function upsertElements(
   for (const el of elements) {
     const key = keyOf(spec, el);
     const blob = encodeElement(spec.shape, el);
+    const ranking = rankingProjection(spec.field, el);
     const hit = key !== null ? byKey.get(key) : undefined;
     if (hit) {
-      await exec.update(playerEntities).set({ blob, entityKey: key! }).where(eq(playerEntities.id, hit.id));
+      await exec.update(playerEntities).set({ blob, ranking, entityKey: key! }).where(eq(playerEntities.id, hit.id));
     } else {
       maxOrdinal++;
       inserts.push({
@@ -350,11 +364,11 @@ async function upsertElements(
         kind: spec.field,
         entityKey: key ?? `#${maxOrdinal}`,
         ordinal: maxOrdinal,
-        blob,
+        blob, ranking,
       });
     }
   }
-  if (inserts.length) await exec.insert(playerEntities).values(inserts);
+  await insertRows(inserts, exec);
 }
 
 /** Store (or clear) a singleton field blob. */
@@ -375,6 +389,7 @@ async function upsertSingleton(
     entityKey: '',
     ordinal: 0,
     blob: encodeElement(spec.shape, value),
+    ranking: rankingProjection(spec.field, value),
   });
 }
 
@@ -631,8 +646,7 @@ export async function putElements(
 }
 
 /**
- * Replace an entire collection with `elements` in two statements (delete +
- * multi-row insert). Used by the sandbox seeder, which owns the full desired
+ * Replace an entire collection with `elements` (delete + batched inserts). Used by the sandbox seeder, which owns the full desired
  * state for maxed collections and must not pay one round-trip per row.
  */
 export async function replaceElements(
@@ -718,6 +732,7 @@ async function writeJsonSingleton(
     entityKey: '',
     ordinal: 0,
     blob: encodeJsonSingletonBlob(value),
+    ranking: rankingProjection(field, value),
   });
 }
 

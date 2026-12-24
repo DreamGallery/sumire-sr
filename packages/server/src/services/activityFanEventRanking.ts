@@ -4,13 +4,12 @@ import type { Executor } from '../db/tx.ts';
 import { score64, scoreValue } from '../live/score64.ts';
 import { accountOf, commonResponse, playerForAccount } from './activity.ts';
 import { FAN_EVENT_RANKINGS, isFanEventId } from './activityCatalog.ts';
-import { publicUserIdOf } from './friendLinks.ts';
+import { ERROR_CODE, rejectRequest } from './errors.ts';
 import { register } from './handlers.ts';
 import { decodeJsonSingletonBlob, getSingleton, putSingleton } from './playerState.ts';
-import { rankOrder, rankingPlayers } from './rankingPlayers.ts';
+import { DISPLAY_COUNT, rankingPlayers } from './rankingPlayers.ts';
 import { refreshSnapshot } from './salary.ts';
 
-const DISPLAY_COUNT = 100;
 
 /** Solis updateFanEventRanking. Only accept settled server progress inside the player's transaction. */
 export async function recordFanEventBest(playerId: string, progress: Decoded, now: number, tx: Executor) {
@@ -24,7 +23,7 @@ export async function recordFanEventBest(playerId: string, progress: Decoded, no
   const score = characters.reduce((total, c) => total + score64(c.ActivityPoint), 0n);
   const rankings = await getSingleton(playerId, FAN_EVENT_RANKINGS, tx) ?? {};
   if (score <= score64(rankings[id]?.BestScore)) return false;
-  rankings[id] = { BestScore: scoreValue(score), CharacterIds: ids };
+  rankings[id] = { BestScore: scoreValue(score), BestScoreTime: now, CharacterIds: ids };
   await putSingleton(playerId, FAN_EVENT_RANKINGS, rankings, tx);
   await refreshSnapshot(playerId, now, tx);
   return true;
@@ -33,22 +32,17 @@ export async function recordFanEventBest(playerId: string, progress: Decoded, no
 register('Activity:GetFanEventRanking', async ctx => {
   const self = await playerForAccount(accountOf(ctx), ctx.name);
   const id = String(ctx.request?.ActivityFanEventId ?? '');
-  if (!isFanEventId(id)) throw new Error('Activity:GetFanEventRanking: unknown event');
-  const profiles = await rankingPlayers(self.id, ctx.name, db, FAN_EVENT_RANKINGS);
-  const board = profiles.flatMap(({ player, user, points }) => {
-    const best = points && decodeJsonSingletonBlob(points)?.[id];
-    const score = score64(best?.BestScore);
-    return score > 0n ? [{ player, user, score, ids: best.CharacterIds }] : [];
-  }).sort(rankOrder);
-  const pos = board.findIndex(row => row.player.id === self.id);
+  if (!isFanEventId(id)) rejectRequest('Activity:GetFanEventRanking: unknown event', ERROR_CODE.INVALID_ARGUMENT);
+  const board = await rankingPlayers(self.id, ctx.name, db, FAN_EVENT_RANKINGS, id);
+  const own = board.find(row => row.player.id === self.id);
   return {
     __msg: ctx.responseShape,
-    SelfRank: pos + 1,
-    SelfScore: scoreValue(board[pos]?.score),
-    RankInfos: board.slice(0, DISPLAY_COUNT).map(({ player, user, score, ids }, i) => ({
+    SelfRank: own?.rank ?? 0,
+    SelfScore: scoreValue(own?.score),
+    RankInfos: board.slice(0, DISPLAY_COUNT).map(({ player, userId, user, score, points, rank }) => ({
       __msg: 'Solis.Common.Proto.Api.FanEventRankingInfo',
-      Rank: i + 1, Score: scoreValue(score), UserId: publicUserIdOf(player), Name: player.name,
-      ManagerLevel: player.level, CharacterIds: ids, EmblemId: user.EmblemId,
+      Rank: rank, Score: scoreValue(score), UserId: userId, Name: player.name,
+      ManagerLevel: player.level, CharacterIds: decodeJsonSingletonBlob(points!)?.[id].CharacterIds, EmblemId: user.EmblemId,
     })),
     CommonResponse: commonResponse({}),
   };

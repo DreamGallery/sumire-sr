@@ -29,7 +29,7 @@ import { SANDBOX_DIVISION_ID } from '../profiles/sandbox/division.ts';
 import { withPlayerTx } from '../db/tx.ts';
 import { reconcileNarrative } from './narrative.ts';
 import { applyRaceStoryOverride } from './race/storyOverride.ts';
-import { BOND_POINTS, companyForResponse } from './companyRanking.ts';
+import { companyForResponse } from './companyRanking.ts';
 import { managerLevel, unlockManagerLevelPhotoAbilities } from './photoGen.ts';
 import { ensureDefaultFavoriteCharacters } from './profileDefaults.ts';
 
@@ -184,15 +184,12 @@ register('User:Get', async (ctx) => {
     }
     out.Areas = areas;
 
-    // Durable bond progress: push every idol's CompanyEnjoyPoint high enough to
-    // unlock all master bond levels (交流Lv) and their gated 思い出 pages.
-    const chars = (collections.Characters as Decoded[] | undefined) ?? [];
-    for (const c of chars) {
-      if (Number(c.CompanyEnjoyPoint ?? 0) >= BOND_POINTS) continue;
-      c.CompanyEnjoyPoint = BOND_POINTS;
-      await putElements(pl.id, 'Characters', [c]);
+    if (isSandbox()) {
+      // Keep legacy sandbox bond unlocks out of official character rankings.
+      const characters = (collections.Characters ?? []).filter(c => Number(c.CompanyEnjoyPoint ?? 0) < 999999);
+      for (const c of characters) c.CompanyEnjoyPoint = 999999;
+      if (characters.length) await putElements(pl.id, 'Characters', characters);
     }
-    out.Characters = chars;
 
     // Reconcile card-story unlocks: cards granted before the feature (or on a
     // reseeded account) may own episodes that never made it into the Stories
@@ -279,7 +276,7 @@ register('User:Get', async (ctx) => {
     },
     'user get (db-backed full state)',
   );
-  out.Company = companyForResponse(out.Company, fresh);
+  out.Company = companyForResponse(out.Company);
   if (isSandbox()) {
     // Mission:List supplies the current catalog. Avoid stale badges from the login template.
     out.Missions = [];

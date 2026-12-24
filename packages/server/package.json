@@ -67,7 +67,7 @@
     "test:full": "npm run test:crypto && npm run test:auth && npm run test:boot && npm run test:db && npm run test:sandbox:db && npm run test:ca && npm run test:diary && npm run test:mainmodule",
     "test": "npm run test:full",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "drizzle-kit migrate && node src/db/backfillRankings.ts",
     "db:seed-master": "node src/db/seedMaster.ts && node src/db/seedPromotion.ts",
     "grant:item": "node src/db/grantItem.ts",
     "gift:send": "node src/tools/sendGift.ts",
