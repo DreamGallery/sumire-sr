@@ -1,8 +1,12 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
+import userShape from '@sumire-sr/protocol/gen/Solis_Common_Proto_Transaction_User.ts';
+import cardShape from '@sumire-sr/protocol/gen/Solis_Common_Proto_Transaction_UserCard.ts';
 import { register, type RpcContext } from './handlers.ts';
 import { db } from '../db/client.ts';
 import { withPlayerTx, type Executor } from '../db/tx.ts';
-import { players, playerEntities } from '../db/schema.ts';
+import { accounts, players, playerEntities } from '../db/schema.ts';
+import { accountOf, commonResponse, playerForAccount } from './activity.ts';
+import { friendIds, publicUserIdOf } from './friendLinks.ts';
 import { allocateDeckNumber, deleteDeck, listElements, saveDeck } from './playerState.ts';
 import { accessoryFitsCharacter, photoFitsCharacter } from '../live/equipment.ts';
 import { getAccessory, listCardsByIds } from '../master/index.ts';
@@ -17,6 +21,45 @@ const UPDATED_DATA_MSG = 'Solis.Common.Proto.Api.UpdatedData';
 const DECK_DELETE_RESPONSE_MSG = 'Solis.Common.Proto.Api.DeckDeleteResponse';
 const DELETED_DATA_MSG = 'Solis.Common.Proto.Api.DeletedData';
 const DECK_POSITIONS_INVALID_MSG = 'Deck:Save: deck positions and cards must be unique, with positions in 1..5';
+
+register('Deck:BuddyList', async ctx => {
+  const me = await playerForAccount(accountOf(ctx), ctx.name);
+  const friends = new Set(await friendIds(me.id));
+  const profiles = await db.select({ player: players, blob: playerEntities.blob })
+    .from(players)
+    .innerJoin(accounts, eq(accounts.id, players.accountId))
+    .innerJoin(playerEntities, and(eq(playerEntities.playerId, players.id), eq(playerEntities.kind, 'User')))
+    .where(and(ne(players.id, me.id), isNull(accounts.deletedAt), eq(accounts.isBanned, false)))
+    .orderBy(sql`${accounts.lastLoginAt} desc nulls last`, players.id);
+  const friendCards: Decoded[] = [];
+  const otherCards: Decoded[] = [];
+  // Look up only the selected buddy card, never a player's full collection.
+  for (let offset = 0; offset < profiles.length; offset += 50) {
+    const candidates = profiles.slice(offset, offset + 50).map(({ player, blob }) => ({
+      player, user: decodeMessage(userShape, new Reader(Buffer.from(blob, 'base64'))),
+    })).filter(({ player, user }) => user.BuddyCardId && (friends.has(player.id) || otherCards.length < 3));
+    if (candidates.length === 0) continue;
+    const cards = await db.select({ id: playerEntities.playerId, blob: playerEntities.blob })
+      .from(playerEntities).where(and(eq(playerEntities.kind, 'Cards'), or(...candidates.map(({ player, user }) =>
+        and(eq(playerEntities.playerId, player.id), eq(playerEntities.entityKey, user.BuddyCardId))))));
+    const byOwner = new Map(cards.map(c => [c.id, c.blob]));
+    for (const { player, user } of candidates) {
+      const card = byOwner.get(player.id);
+      const isFriend = friends.has(player.id);
+      if (!card || (!isFriend && otherCards.length >= 3)) continue;
+      const list = isFriend ? friendCards : otherCards;
+      list.push({
+        __msg: 'Solis.Common.Proto.Api.DeckBuddyUserCardInfo',
+        UserId: publicUserIdOf(player), ManagerName: user.Name ?? player.name,
+        UserCard: decodeMessage(cardShape, new Reader(Buffer.from(card, 'base64'))),
+      });
+    }
+  }
+  return {
+    __msg: ctx.responseShape, FriendBuddyUserCardInfos: friendCards, NotFriendBuddyUserCardInfos: otherCards,
+    CommonResponse: commonResponse({}),
+  };
+});
 
 /**
  * Checks the positions a `Deck:Save` request builds. Returns the error message

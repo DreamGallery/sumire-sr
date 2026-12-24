@@ -1,4 +1,7 @@
 import { register } from './handlers.ts';
+import { eq, sql } from 'drizzle-orm';
+import { players } from '../db/schema.ts';
+import { getManagerLevel } from '../master/index.ts';
 import { isGuestAuth } from '../auth/authenticate.ts';
 import { getCorpusResponse, getFreshCapture } from './replay/corpus.ts';
 import { decodeMessage, msgRegistry, Reader } from '@sumire-sr/protocol/runtime/proto.ts';
@@ -22,10 +25,11 @@ import { syncCardRelease } from './cardRelease.ts';
 import { missingCardCosmetics } from './cardCosmetics.ts';
 import { applyGrants } from '../master/reward.ts';
 import { isSandbox } from '../profile.ts';
+import { SANDBOX_DIVISION_ID } from '../profiles/sandbox/division.ts';
 import { withPlayerTx } from '../db/tx.ts';
 import { reconcileNarrative } from './narrative.ts';
 import { applyRaceStoryOverride } from './race/storyOverride.ts';
-import { sandboxUserCompany } from '../profiles/sandbox/company.ts';
+import { companyForResponse } from './companyRanking.ts';
 import { managerLevel, unlockManagerLevelPhotoAbilities } from './photoGen.ts';
 import { ensureDefaultFavoriteCharacters } from './profileDefaults.ts';
 
@@ -44,15 +48,6 @@ const FORCE_CLEARED_AREAS: string[] = ['area-main-013'];
 
 const POINT_GOLD = 1;
 const POINT_STAMINA = 4;
-
-/**
- * CompanyEnjoy / 交流 bond points. The client derives each idol's bond level
- * from `UserCharacter.CompanyEnjoyPoint` against master CompanyEnjoyCharacterLevel
- * (RequiredPoint), and gates bond content (思い出 / home actions) behind
- * ConditionCompanyEnjoyCharacterPointGte. A high value keeps every gated page
- * unlocked; persisted so it survives reseeds.
- */
-const BOND_POINTS = 999999;
 
 /**
  * User:Get backed by Postgres for the authenticated account. Identity and
@@ -92,6 +87,32 @@ register('User:Get', async (ctx) => {
   } as Decoded;
 
   const { collections, singletons, seeded, served } = await loadOrSeed(pl.id, out);
+
+  // Older sandbox seeds assigned max level with zero cumulative exp and
+  // no division. Repair both before Home:Login or a Live reads the profile.
+  if (isSandbox() && singletons.User) {
+    const minimum = (await getManagerLevel(pl.level))?.RequiredExp ?? 0;
+    const missingExp = pl.exp < minimum || Number(singletons.User.ManagerExp ?? 0) < minimum;
+    const missingDivision = SANDBOX_DIVISION_ID && (!singletons.User.DivisionId || !singletons.User.FirstDivisionId);
+    if (missingExp || missingDivision) {
+      singletons.User = await withPlayerTx(pl.id, async (tx) => {
+        const user = await getSingleton(pl.id, 'User', tx);
+        if (!user) return singletons.User;
+        if (missingExp) {
+          const [progress] = await tx.update(players).set({ exp: sql`greatest(${players.exp}, ${minimum})` })
+            .where(eq(players.id, pl.id)).returning({ exp: players.exp, level: players.level });
+          pl.exp = user.ManagerExp = progress.exp;
+          pl.level = user.ManagerLevel = progress.level;
+        }
+        if (missingDivision) {
+          user.DivisionId ||= SANDBOX_DIVISION_ID;
+          user.FirstDivisionId ||= user.DivisionId;
+        }
+        await putSingleton(pl.id, 'User', user, tx);
+        return user;
+      });
+    }
+  }
 
   // The race board soft-locks when the profile has no favourite idol. Seed
   // three random main idols from the owned roster before the response is
@@ -163,16 +184,12 @@ register('User:Get', async (ctx) => {
     }
     out.Areas = areas;
 
-    // Durable bond progress: push every idol's CompanyEnjoyPoint high enough to
-    // unlock all master bond levels (交流Lv) and their gated 思い出 pages.
-    const chars = (collections.Characters as Decoded[] | undefined) ?? [];
-    for (const c of chars) {
-      if (Number(c.CompanyEnjoyPoint ?? 0) >= BOND_POINTS) continue;
-      c.CompanyEnjoyPoint = BOND_POINTS;
-      await putElements(pl.id, 'Characters', [c]);
+    if (isSandbox()) {
+      // Keep legacy sandbox bond unlocks out of official character rankings.
+      const characters = (collections.Characters ?? []).filter(c => Number(c.CompanyEnjoyPoint ?? 0) < 999999);
+      for (const c of characters) c.CompanyEnjoyPoint = 999999;
+      if (characters.length) await putElements(pl.id, 'Characters', characters);
     }
-    out.Characters = chars;
-    if (out.Company) out.Company.EnjoyPoint = BOND_POINTS;
 
     // Reconcile card-story unlocks: cards granted before the feature (or on a
     // reseeded account) may own episodes that never made it into the Stories
@@ -259,11 +276,10 @@ register('User:Get', async (ctx) => {
     },
     'user get (db-backed full state)',
   );
-  // Tasks are not implemented in sandbox; without missions the Task button has no badge.
+  out.Company = companyForResponse(out.Company);
   if (isSandbox()) {
+    // Mission:List supplies the current catalog. Avoid stale badges from the login template.
     out.Missions = [];
-    // Max office (company) rank; see profiles/sandbox/company.ts.
-    out.Company = sandboxUserCompany(out.Company);
     // Every story episode is open to Story Photos; no Shoot Unlock Ticket needed.
     const stories = (out.Stories as Decoded[] | undefined) ?? [];
     const changedStories = stories.filter((s) => !s.IsUseActivatePhotoShootingStoryTicket);

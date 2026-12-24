@@ -13,7 +13,8 @@ import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
  * quests, stories, the message/telephone narrative gates and the photo
  * catalogue reference: satisfyCondition, notSatisfyCondition, term,
  * managerLevel, clearQuest, clearMission, clearArea, readStory,
- * finishedMessage, reliability, obtainCharacter, obtainEmblem, tutorialStep,
+ * finishedMessage, reliability, obtainCharacter, obtainCard, obtainCostume,
+ * cardRarity, obtainEmblem, tutorialStep,
  * itemAmount and satisfyConditions. Any other setting kind is indeterminate,
  * which — as in Solis — never counts as satisfied.
  */
@@ -36,6 +37,8 @@ const SUPPORTED_SETTINGS = new Set([
   'Reliability',
   'ObtainCharacter',
   'ObtainCard',
+  'ObtainCostume',
+  'CardRarity',
   'ObtainEmblem',
   'TutorialStep',
   'ItemAmount',
@@ -93,6 +96,7 @@ export class ConditionEvaluator {
   private messages: Map<string, Decoded> | null = null;
   private characters: Map<string, Decoded> | null = null;
   private cards: Map<string, Decoded> | null = null;
+  private costumes: Map<string, Decoded> | null = null;
   private emblems: Map<string, Decoded> | null = null;
   private tutorials: Map<string, Decoded> | null = null;
 
@@ -104,8 +108,22 @@ export class ConditionEvaluator {
 
   /** Solis `PrimeConditionIDs`: batch-load condition rows. */
   async prime(ids: string[]): Promise<void> {
-    const missing = [...new Set(ids.filter((id) => id !== '' && !this.conditions.has(id)))];
-    for (const row of await listConditions(missing)) this.conditions.set(String(row.Id), row as Row);
+    let missing = [...new Set(ids.filter(id => id && !this.conditions.has(id)))];
+    while (missing.length) {
+      // Exchange catalogs often have hundreds of nested ownership conditions.
+      // Mark missing rows as indeterminate and visit each referenced id only once.
+      for (const id of missing) this.conditions.set(id, null);
+      const next = new Set<string>();
+      for (const row of await listConditions(missing)) {
+        this.conditions.set(String(row.Id), row as Row);
+        for (const setting of (row.Settings ?? []) as Decoded[]) {
+          const refs = [setting.SatisfyCondition, setting.NotSatisfyCondition,
+            ...(setting.SatisfyConditions?.Conditions ?? [])];
+          for (const ref of refs) if (ref?.ConditionId) next.add(ref.ConditionId);
+        }
+      }
+      missing = [...next].filter(id => !this.conditions.has(id));
+    }
   }
 
   async satisfied(conditionId: string | null | undefined): Promise<boolean> {
@@ -218,8 +236,7 @@ export class ConditionEvaluator {
     if (clearQuest) {
       hasKnownField = true;
       if (!clearQuest.QuestId) return INDETERMINATE;
-      const quest = (await this.loadQuests()).get(String(clearQuest.QuestId));
-      if (!quest || n(quest.LastClearedTime) <= 0) merge(UNSATISFIED);
+      if (!(await this.hasClearedQuest(String(clearQuest.QuestId)))) merge(UNSATISFIED);
     }
     const clearMission = value('ClearMission');
     if (clearMission) {
@@ -266,6 +283,22 @@ export class ConditionEvaluator {
       hasKnownField = true;
       if (!obtainCard.CardId) return INDETERMINATE;
       if (!(await this.loadCards()).has(String(obtainCard.CardId))) merge(UNSATISFIED);
+    }
+    const costume = value('ObtainCostume');
+    if (costume) {
+      hasKnownField = true;
+      if (!costume.CostumeId) return INDETERMINATE;
+      this.costumes ??= await this.keyed('Costumes', 'CostumeId');
+      if (!this.costumes.has(String(costume.CostumeId))) merge(UNSATISFIED);
+    }
+    const rarity = value('CardRarity');
+    if (rarity) {
+      hasKnownField = true;
+      const min = n(rarity.RarityGte);
+      const max = n(rarity.RarityLte);
+      if (!rarity.CardId || (min <= 0 && max <= 0)) return INDETERMINATE;
+      const card = (await this.loadCards()).get(String(rarity.CardId));
+      if (!card || (min > 0 && n(card.Rarity) < min) || (max > 0 && n(card.Rarity) > max)) merge(UNSATISFIED);
     }
     const obtainEmblem = value('ObtainEmblem');
     if (obtainEmblem) {
@@ -343,6 +376,11 @@ export class ConditionEvaluator {
   private async loadAreas() {
     this.areas ??= await this.keyed('Areas', 'AreaId');
     return this.areas;
+  }
+
+  async hasClearedQuest(id: string): Promise<boolean> {
+    const quest = (await this.loadQuests()).get(id);
+    return Number(quest?.LastClearedTime ?? 0) > 0;
   }
 
   private async loadQuests() {

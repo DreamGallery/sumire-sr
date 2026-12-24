@@ -1,0 +1,3 @@
+ALTER TABLE "player_entities" ADD COLUMN "ranking" jsonb;--> statement-breakpoint
+CREATE INDEX "player_entities_ranking_idx" ON "player_entities" USING btree ("kind","entity_key","player_id") WHERE "player_entities"."ranking" is not null;--> statement-breakpoint
+CREATE INDEX "player_entities_division_idx" ON "player_entities" USING btree (("ranking"->>'division'),"player_id") WHERE "player_entities"."kind" = 'User';

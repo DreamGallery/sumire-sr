@@ -9,26 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { requireData } from '../../testing/requireData.ts';
 import { db } from '../../db/client.ts';
-import {
-  accounts,
-  players,
-  playerEntities,
-  rewardClaims,
-  playerLedger,
-  playerPurchases,
-  playerLoveProgress,
-  playerLessonProgress,
-  playerGachaState,
-  gachaHistory,
-  idolRoster,
-  ownedCards,
-  deckConfigurations,
-  liveStageProgress,
-  playerBoxGacha,
-  playerMarathonPoint,
-  playerExcursionState,
-  playerBirthdayState,
-} from '../../db/schema.ts';
+import { accounts, players, playerEntities, playerLoveProgress } from '../../db/schema.ts';
+import { deleteTestPlayers } from '../../testing/deleteTestPlayers.ts';
 import { decodeMessage, encodeMessage, msgRegistry, Reader, Writer } from '@sumire-sr/protocol/runtime/proto.ts';
 import { endpoints } from '@sumire-sr/protocol/gen/endpoints.ts';
 import { isNotImplementedError } from '../../services/errors.ts';
@@ -42,7 +24,10 @@ await import('../../services/all.ts');
 const { findOrCreateIdentityByUid } = await import('../../services/auth.ts');
 const { dispatchRpc } = await import('../../services/router.ts');
 const { mintToken } = await import('../../auth/jwt.ts');
-const { getSingleton, listElements, putElements } = await import('../../services/playerState.ts');
+const { getSingleton, listElements, putElements, putSingleton } = await import('../../services/playerState.ts');
+const { withPlayerTx } = await import('../../db/tx.ts');
+const { readStructuredRows } = await import('../../db/masterTables.ts');
+const { rankingPlayers } = await import('../../services/rankingPlayers.ts');
 const { getCurrency } = await import('../../services/currency.ts');
 const { seedSandboxAccount, isSandboxCharacter, collectRewardIds, COLLECTION_RESOURCE_TYPES, SANDBOX_CURRENCY, SANDBOX_AREA_CLEAR_COUNT } = await import('./seed.ts');
 const { SANDBOX_SHOWCASE_CASE_COUNT, SANDBOX_SHOWCASE_TOY_AMOUNT } = await import('./showcase.ts');
@@ -50,6 +35,7 @@ const { CLIENT_UNRESOLVABLE, isClientResolvable } = await import('./clientDenyli
 const { cardReleaseFromRows, maxEnhancementLevel } = await import('../../services/cardRelease.ts');
 const { applyCardStatsFromParam } = await import('../../services/card.ts');
 const { master } = await import('../../master/index.ts');
+const { addManagerExp } = await import('../../master/reward.ts');
 const { loveRoutes } = await import('../../services/moshikoi/catalog.ts');
 const loveStandardEndingCount = loveRoutes('love-23-0514').endings.length;
 
@@ -63,24 +49,7 @@ function check(label: string, cond: boolean, detail?: unknown) {
 const created: { uid: string; accountId: string; serverUserId: string }[] = [];
 
 async function removePlayer(accountId: string, serverUserId: string) {
-  await db.delete(playerEntities).where(eq(playerEntities.playerId, serverUserId));
-  await db.delete(rewardClaims).where(eq(rewardClaims.playerId, serverUserId));
-  await db.delete(playerLedger).where(eq(playerLedger.playerId, serverUserId));
-  await db.delete(playerPurchases).where(eq(playerPurchases.playerId, serverUserId));
-  await db.delete(playerLoveProgress).where(eq(playerLoveProgress.playerId, serverUserId));
-  await db.delete(playerLessonProgress).where(eq(playerLessonProgress.playerId, serverUserId));
-  await db.delete(playerGachaState).where(eq(playerGachaState.playerId, serverUserId));
-  await db.delete(gachaHistory).where(eq(gachaHistory.playerId, serverUserId));
-  await db.delete(idolRoster).where(eq(idolRoster.playerId, serverUserId));
-  await db.delete(ownedCards).where(eq(ownedCards.playerId, serverUserId));
-  await db.delete(deckConfigurations).where(eq(deckConfigurations.playerId, serverUserId));
-  await db.delete(liveStageProgress).where(eq(liveStageProgress.playerId, serverUserId));
-  await db.delete(playerBoxGacha).where(eq(playerBoxGacha.playerId, serverUserId));
-  await db.delete(playerMarathonPoint).where(eq(playerMarathonPoint.playerId, serverUserId));
-  await db.delete(playerExcursionState).where(eq(playerExcursionState.playerId, serverUserId));
-  await db.delete(playerBirthdayState).where(eq(playerBirthdayState.playerId, serverUserId));
-  await db.delete(players).where(eq(players.id, serverUserId));
-  await db.delete(accounts).where(eq(accounts.id, accountId));
+  await deleteTestPlayers([serverUserId], [accountId]);
 }
 
 async function removeByUid(uid: string) {
@@ -720,11 +689,10 @@ check(
 // Post-tutorial state: the opening tutorial is finished, every area / function
 // lock is cleared and the balance is visible to the client.
 // ---------------------------------------------------------------------------
-const maxManagerLevel = Number(
-  ((await db.execute(
-    sql`select coalesce(max("Level"), 1) as level from "master_ManagerLevel"`,
-  )) as unknown as { level: number | string }[])[0]?.level ?? 0,
-);
+const [topManager] = await db.select().from(master.masterManagerLevel)
+  .orderBy(desc(master.masterManagerLevel.Level)).limit(1);
+const maxManagerLevel = topManager.Level;
+const maxLevelExp = topManager.RequiredExp ?? 0;
 const masterAreaCount = Number(
   ((await db.execute(sql`select count(*) as n from "master_Area"`)) as unknown as {
     n: number | string;
@@ -789,6 +757,17 @@ const pointAmount = (type: number) =>
 check(`User:Get shows ${SANDBOX_CURRENCY} gold`, pointAmount(1) === SANDBOX_CURRENCY, pointAmount(1));
 check(`User:Get shows ${SANDBOX_CURRENCY} stamina`, pointAmount(4) === SANDBOX_CURRENCY, pointAmount(4));
 const outUser = (userGet.User ?? {}) as Record<string, unknown>;
+check('max-level cumulative exp agrees across the player row, User and login',
+  maxLevelExp > 0 && playerRow.exp === maxLevelExp && Number(userSingleton?.ManagerExp) === maxLevelExp &&
+  Number(outUser.ManagerExp) === maxLevelExp);
+const divisions = readStructuredRows('Division');
+const firstDivision = divisions.find(row => row.Order === 1)?.Id;
+check(
+  'User:Get assigns the first master division and keeps it on subsequent logins',
+  !!firstDivision && outUser.DivisionId === firstDivision && outUser.FirstDivisionId === firstDivision &&
+    (narrativeGet.User as Record<string, unknown>).DivisionId === firstDivision &&
+    (await getSingleton(playerId, 'User'))?.DivisionId === firstDivision,
+);
 check('User:Get reports the tutorial as cleared', Number(outUser.TutorialClearedTime ?? 0) > 0);
 check(
   'User:Get reports the master max manager level',
@@ -799,6 +778,23 @@ const outCompany = (userGet.Company ?? {}) as Record<string, unknown>;
 const companyRankPoint =
   Number(outCompany.EnjoyPoint ?? 0) + Number(outCompany.TrustPoint ?? 0) + Number(outCompany.SalaryPoint ?? 0);
 check('User:Get reports the top office rank points (S+50)', companyRankPoint >= 360000, outCompany);
+await putSingleton(playerId, 'TotalCount', { LoginCount: 7, ActivityRefreshCount: 2 });
+const relog = await rpc('Home:Login', token, {});
+const afterRelog = await getSingleton(playerId, 'TotalCount');
+check('Home:Login keeps the office shown by User:Get and the earned activity counts',
+  !(relog.CommonResponse as any)?.UpdatedData?.Company && Number(afterRelog?.LoginCount) === 7 &&
+  Number(afterRelog?.ActivityRefreshCount) === 2);
+const companyBoard = await rpc('Company:ListRanking', token, {});
+const office = await rpc('Company:Top', token, { IsSkipReportMissions: true });
+check('Company ranking uses the office points shown by User:Get', companyBoard.SelfPoint === companyRankPoint);
+check('Company:Top agrees with the division board', Number(office.CurrentRank) > 0 && office.CurrentRank === companyBoard.SelfRank);
+const [idol] = userGet.Characters as Record<string, unknown>[];
+const character = { CharacterId: idol.CharacterId };
+const characterBoard = await rpc('Company:ListEnjoyCharacterRanking', token, character);
+const characterTop = await rpc('Company:EnjoyCharacterTop', token, character);
+check('Company character board uses the selected idol’s points', characterBoard.SelfPoint === idol.CompanyEnjoyPoint);
+check('Company character rank agrees with the board',
+  Number(characterTop.CurrentRank) > 0 && characterTop.CurrentRank === characterBoard.SelfRank);
 const outHierarchy = (userGet.Hierarchy ?? {}) as Record<string, unknown>;
 check(
   'User:Get no longer fabricates a BIG4 Venus rank',
@@ -850,7 +846,12 @@ const before = Object.fromEntries(
 );
 const messagesBefore = await listElements(playerId, 'Messages', db);
 const telephonesBefore = await listElements(playerId, 'Telephones', db);
+const earned = await withPlayerTx(playerId, tx => addManagerExp(playerId, 420, tx));
+check('a Live grant starts at the cumulative threshold and keeps the max level',
+  earned.before === maxLevelExp && earned.after === maxLevelExp + 420 && earned.level === maxManagerLevel);
 const reseed = await seedSandboxAccount(db, playerId);
+check('re-seeding retains exp earned at the max level',
+  Number((await getSingleton(playerId, 'User'))?.ManagerExp) === earned.after);
 check('re-seed adds no cards', reseed.cardsAdded === 0);
 check('re-seed updates no cards', reseed.cardsUpdated === 0);
 check('re-seed writes no stories', reseed.storiesRead === 0, reseed.storiesRead);
@@ -920,7 +921,21 @@ await putElements(
   ],
   db,
 );
+const dailyPass = itemRows.find(item => item.ItemId === 'item-daily_quest_ticket_01');
+check('sandbox daily passes have an expiry', dailyPass?.ExpiredTime > Date.now());
+if (dailyPass?.ExpiredTime) {
+  await putElements(playerId, 'Items', [
+    { ...dailyPass, Amount: SANDBOX_CURRENCY - 5 },
+    { ...dailyPass, ExpiredTime: dailyPass.ExpiredTime - 86_400_000, Amount: 2 },
+  ]);
+}
 const cleanedReseed = await seedSandboxAccount(db, playerId);
+if (dailyPass?.ExpiredTime) {
+  const tickets = (await listElements(playerId, 'Items')).filter(row => row.ItemId === dailyPass.ItemId);
+  check('sandbox tops up only the missing daily passes without extending the older batch',
+    tickets.length === 2 && tickets.some(row => row.ExpiredTime === dailyPass.ExpiredTime - 86_400_000 && row.Amount === 2) &&
+    tickets.reduce((sum, row) => sum + Number(row.Amount), 0) === SANDBOX_CURRENCY);
+}
 const accessoriesAfterCleanup = await listElements(playerId, 'Accessories', db);
 check(
   're-seed removes an accessory already in the inventory',
@@ -961,6 +976,9 @@ check(
   JSON.stringify({ tutorials: healed.tutorials, areas: healed.areas, items: healed.items }),
 );
 const healToken = mintToken({ sub: healIdentity.accountId, seedId: healIdentity.publicUserId });
+const onCompanyBoard = async () =>
+  (await rankingPlayers(playerId, 'Company:ListRanking', db, 'Company')).some(row => row.player.id === healPlayerId);
+check('a sandbox account without a division is ranked before its first login', await onCompanyBoard());
 const healedGet = await rpc('User:Get', healToken, {});
 const healedBalance = (healedGet.Balance ?? {}) as Record<string, unknown>;
 check(
@@ -969,6 +987,22 @@ check(
   healedBalance.FreeBalance,
 );
 const healedUser = (healedGet.User ?? {}) as Record<string, unknown>;
+check('User:Get backfills missing sandbox membership', healedUser.DivisionId === firstDivision &&
+  (await getSingleton(healPlayerId, 'User'))?.FirstDivisionId === firstDivision);
+const otherDivision = divisions.find(row => row.Order === 2)?.Id;
+// An older sandbox seed wrote max level with zero exp, then earned a few Live rewards.
+await withPlayerTx(healPlayerId, async tx => {
+  await tx.update(players).set({ exp: 22030 }).where(eq(players.id, healPlayerId));
+  await putSingleton(healPlayerId, 'User', { ...healedUser, DivisionId: otherDivision, ManagerExp: 22030 }, tx);
+});
+const returning = (await rpc('User:Get', healToken, {})).User as Record<string, unknown>;
+const [repaired] = await db.select().from(players).where(eq(players.id, healPlayerId));
+check('login repairs an older sandbox manager before the next Live',
+  repaired.exp === maxLevelExp && Number(returning.ManagerExp) === maxLevelExp &&
+  Number((await getSingleton(healPlayerId, 'User'))?.ManagerExp) === maxLevelExp);
+check('User:Get preserves both existing division IDs', !!otherDivision &&
+  returning.DivisionId === otherDivision && returning.FirstDivisionId === firstDivision);
+check('an account assigned elsewhere stays off the first division board', !(await onCompanyBoard()));
 check('healed account is past the tutorial', Number(healedUser.TutorialClearedTime ?? 0) > 0);
 check(
   'healed account has the master max manager level',
@@ -1008,6 +1042,13 @@ try {
 check('a showcase toy gacha exists in master', Boolean(toyGacha));
 check('showcase toy gacha draw is not implemented', isNotImplementedError(toyDrawError), String(toyDrawError));
 const homeEnter = await rpc('Home:Enter', token, {});
+const training = await rpc('Exercise:Top', token, {});
+const lessons = (training.Exercises ?? []) as { Unlocked?: boolean }[];
+check('home shows training for a playable lesson', !!homeEnter.ExistsUnclearedExercise && lessons.some(l => l.Unlocked));
+await putElements(playerId, 'Quests', readStructuredRows('Exercise').map(lesson => ({
+  QuestId: String(lesson.QuestId), LastClearedTime: Date.now(),
+})));
+check('training shortcut clears after the last lesson', !(await rpc('Home:Enter', token, {})).ExistsUnclearedExercise);
 const homeGachaIds = ((homeEnter.GachaInfos ?? []) as Record<string, unknown>[]).map((g) => String(g.Id));
 check('Home:Enter still lists gachas', homeGachaIds.length > 0, homeGachaIds.length);
 check('Home:Enter lists no showcase toy gacha', !homeGachaIds.includes(String(toyGacha?.Id)), homeGachaIds.filter((id) => id.startsWith('gacha-toy')));

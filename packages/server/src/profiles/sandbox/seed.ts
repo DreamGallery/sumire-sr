@@ -4,6 +4,7 @@ import { type Executor } from '../../db/tx.ts';
 import { getMaxCardLevel, listCardReleaseDates, master } from '../../master/index.ts';
 import { playerLoveProgress, players } from '../../db/schema.ts';
 import { getCurrency, grantCurrency, type Currency } from '../../services/currency.ts';
+import { dailyTicketExpiry, isDailyTicket } from '../../services/dailyTickets.ts';
 import { newUserCard } from '../../services/inventory.ts';
 import {
   collectionElementMsg,
@@ -744,17 +745,6 @@ function belowMaximum(card: Decoded, target: CardTarget): boolean {
   return false;
 }
 
-/** Highest manager level in the master table (`master_ManagerLevel`). */
-async function maxManagerLevel(exec: Executor): Promise<number> {
-  // The table is not part of the Drizzle master schema (only the tables the
-  // handlers need are modelled), so read it with raw SQL.
-  const rows = (await exec.execute(
-    sql`select coalesce(max("Level"), 1) as level from "master_ManagerLevel"`,
-  )) as unknown as Array<{ level: number | string | null }>;
-  const level = Number(rows[0]?.level ?? 0);
-  return Number.isFinite(level) && level > 0 ? level : 1;
-}
-
 /** Every area id in `master_Area`. */
 async function allAreaIds(exec: Executor): Promise<string[]> {
   const rows = (await exec.execute(
@@ -1006,11 +996,18 @@ async function seedAccountProgress(
   playerName: string,
 ): Promise<AccountProgressSummary> {
   const now = Date.now();
-  const managerLevel = await maxManagerLevel(exec);
+  const [top] = await exec.select().from(master.masterManagerLevel)
+    .orderBy(desc(master.masterManagerLevel.Level)).limit(1);
+  const managerLevel = top?.Level ?? 1;
 
   // The player row is authoritative for the non-fresh `User:Get` path and for
   // the manager-level master conditions.
-  await exec.update(players).set({ level: managerLevel, exp: 0 }).where(eq(players.id, playerId));
+  // The result screen derives the level from cumulative exp. Keep earned
+  // experience above the last threshold when re-seeding an existing account.
+  const [progress] = await exec.update(players).set({
+    level: managerLevel,
+    exp: sql`greatest(${players.exp}, ${top?.RequiredExp ?? 0})`,
+  }).where(eq(players.id, playerId)).returning({ exp: players.exp });
 
   // `User` singleton: a fresh sandbox account serves this instead of the
   // captured tutorial template, so `TutorialClearedTime` must live here for
@@ -1037,7 +1034,7 @@ async function seedAccountProgress(
     BuddyCardId: String(existingUser?.BuddyCardId ?? 'card-ai-03-schl-00'),
     LastHomeTalkDrawTime: Number(existingUser?.LastHomeTalkDrawTime ?? now) || now,
     ManagerLevel: managerLevel,
-    ManagerExp: 0,
+    ManagerExp: progress.exp,
     CardSupportMaxNumber: Number(existingUser?.CardSupportMaxNumber ?? 3) || 3,
     TutorialClearedTime: Number(existingUser?.TutorialClearedTime ?? now) || now,
   };
@@ -1136,16 +1133,25 @@ async function seedAccountProgress(
   // The Photo Album (Shelf) develop film is an event-only item type (12001),
   // so stock the one film the reopened event asks for.
   itemIds.add(SANDBOX_SHELF_PHOTO_CREATING_ITEM_ID);
-  const existingItems = new Map(
-    (await listElements(playerId, 'Items', exec)).map((i) => [
-      String(i.ItemId ?? ''),
-      Number(i.Amount ?? 0),
-    ]),
-  );
+  const existingItems = new Map<string, number>();
+  const today = new Map<string, number>();
+  const expiry = dailyTicketExpiry(now);
+  for (const item of await listElements(playerId, 'Items', exec, now)) {
+    const id = String(item.ItemId ?? '');
+    const amount = Number(item.Amount ?? 0);
+    existingItems.set(id, (existingItems.get(id) ?? 0) + amount);
+    if (item.ExpiredTime === expiry) today.set(id, amount);
+  }
   const itemMsg = collectionElementMsg('Items') ?? USER_ITEM_MSG;
-  const itemWrites = [...itemIds]
-    .filter((id) => (existingItems.get(id) ?? 0) < SANDBOX_CURRENCY)
-    .map((ItemId) => ({ __msg: itemMsg, ItemId, Amount: SANDBOX_CURRENCY }) as Decoded);
+  const itemWrites: Decoded[] = [];
+  for (const ItemId of itemIds) {
+    const missing = SANDBOX_CURRENCY - (existingItems.get(ItemId) ?? 0);
+    if (missing <= 0) continue;
+    // Only the top-up belongs to today's batch. Preserve earlier expiry dates.
+    itemWrites.push(isDailyTicket(ItemId)
+      ? { __msg: itemMsg, ItemId, Amount: (today.get(ItemId) ?? 0) + missing, ExpiredTime: expiry }
+      : { __msg: itemMsg, ItemId, Amount: SANDBOX_CURRENCY });
+  }
   if (itemWrites.length) await putElements(playerId, 'Items', itemWrites, exec);
 
   // Messages and the telephone calls embedded in their detail graphs.

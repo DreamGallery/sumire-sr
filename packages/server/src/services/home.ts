@@ -24,8 +24,10 @@ import { withPlayerTx } from '../db/tx.ts';
 import { hasReceivableGift, postStarterGifts } from './gift.ts';
 import { accountOf, commonResponse, lessonHomeFields, playerForAccount, reconcileLessonState } from './activity.ts';
 import { activePromotionForHome, promotionInfoForHome } from './activityPromotion.ts';
-import { fanEventInfoForHome, refreshInfoForHome } from './activityCatalog.ts';
+import { refreshInfoForHome } from './activityCatalog.ts';
+import { fanEventInfoForHome } from './fanEvent.ts';
 import { ConditionEvaluator } from './conditions.ts';
+import { hasUnclearedExercise } from './catalogs.ts';
 import { loadHierarchyStanding } from './hierarchy.ts';
 import { isSandbox } from '../profile.ts';
 import { db } from '../db/client.ts';
@@ -75,7 +77,7 @@ function unlockedLoveInfo() {
 /**
  * The captured `Home:Enter` carries the captured account's in-progress (or
  * ended) Promotion and Refresh slots, idols included. Show the player's own
- * promotion run instead, and an empty Refresh slot (Refresh is not served).
+ * promotion run and discard the recorded account's active slots.
  */
 function setActiveSlots(body: any, activePromotion: unknown): void {
   if (body.PromotionInfo) {
@@ -83,20 +85,21 @@ function setActiveSlots(body: any, activePromotion: unknown): void {
     else delete body.PromotionInfo.ActivePromotion;
   }
   if (body.RefreshInfo) delete body.RefreshInfo.ActiveRefresh;
+  if (body.FanEventInfo) delete body.FanEventInfo.ActiveFanEvent;
 }
 
 /**
- * Official profile: the captured `Home:Enter` carries the captured account's
- * activity catalogs (including its finished promotion run), so give the player
- * their own, reconciled from their condition progress. Sandbox keeps the
- * captured catalogs and the `setActiveSlots` projection.
+ * Project the player's own progress. The sandbox keeps its promotion catalog.
  */
-async function applyPlayerActivityCatalogs(body: Decoded, playerId: string): Promise<void> {
+async function applyPlayerActivityCatalogs(body: Decoded, playerId: string, skipUpdate: boolean): Promise<void> {
   await withPlayerTx(playerId, async (tx) => {
     const now = Date.now();
     const evaluator = new ConditionEvaluator(playerId, now, tx);
-    body.FanEventInfo = await fanEventInfoForHome(playerId, now, evaluator, tx);
-    body.PromotionInfo = await promotionInfoForHome(playerId, now, tx);
+    body.ExistsUnclearedExercise = await hasUnclearedExercise(evaluator);
+    body.FanEventInfo = await fanEventInfoForHome(playerId, now, evaluator, tx, skipUpdate);
+    if (!isSandbox()) {
+      body.PromotionInfo = await promotionInfoForHome(playerId, now, tx);
+    }
     body.RefreshInfo = await refreshInfoForHome(playerId, now, evaluator, tx);
   });
 }
@@ -132,19 +135,18 @@ async function dropSandboxToyGachas(body: any): Promise<void> {
 }
 
 /**
- * The sandbox does not serve the home Roulette, VENUS UNION (guild), Manager
- * Training or Invite Code features. The corpus capture still carries an empty
+ * The sandbox does not serve the home Roulette, VENUS UNION (guild) or
+ * Invite Code features. The corpus capture still carries an empty
  * `RouletteInfo` message (which the client reads as "roulette open"), a
- * `GvgInfo` block and positive exercise/invite flags, so those buttons would
- * appear and lead nowhere. Drop or clear them alongside the event overrides.
+ * `GvgInfo` block and positive invite flags, so those buttons would
+ * show unrelated notifications. Drop them alongside the event overrides.
  */
 function applySandboxHomeButtons(body: any): void {
   if (!isSandbox()) return;
   delete body.RouletteInfo;
   delete body.GvgInfo;
-  body.ExistsUnclearedExercise = false;
   body.HasCanReceiveInviteHostRewards = false;
-  // Shop and Exchange are blocked, so drop the data that lights their "!" badges.
+  // Drop captured Shop and Exchange notification badges.
   delete body.NotiStoneShopItem;
   delete body.NotiNormalShopItem;
   delete body.NotiShowcaseShopItem;
@@ -159,8 +161,7 @@ function applySandboxHomeButtons(body: any): void {
   // friend request count defaults to zero and the caller fills in the real one.
   body.IsRemainingDiary = false;
   body.FriendAppliedCount = 0;
-  // Unclaimed VENUS rewards light the Task badge, and Tasks (Mission:List) are
-  // blocked in the sandbox. They stay claimable on the VENUS rank page.
+  // VENUS rewards are claimed on the rank page, outside the regular task catalog.
   body.HierarchyNotiInfo = {
     __msg: 'Solis.Common.Proto.Api.HierarchyNotiInfo',
     ...(body.HierarchyNotiInfo ?? {}),
@@ -231,6 +232,7 @@ async function applyRaceHomeEnter(
 }
 
 register('Home:Enter', async (ctx) => {
+  const skipUpdate = !!ctx.request?.SkipUpdate;
   const pl = await findPlayerByAccountId(ctx.auth.ok ? ctx.auth.claims?.sub : undefined);
   const now = Date.now();
   const payslip = pl
@@ -285,7 +287,7 @@ register('Home:Enter', async (ctx) => {
       }
       body.HasReceivableGift = receivableGift === true;
       setActiveSlots(body, activePromotion);
-      if (pl && !isSandbox()) await applyPlayerActivityCatalogs(body, pl.id);
+      if (pl) await applyPlayerActivityCatalogs(body, pl.id, skipUpdate);
       await applySandboxEvents(body);
       applySandboxHomeButtons(body);
       await applyPlayerHierarchyNoti(body, pl);
@@ -314,6 +316,7 @@ register('Home:Enter', async (ctx) => {
       ...(receivableGift === null ? {} : { HasReceivableGift: receivableGift }),
       LoveInfo: loveInfo,
     };
+    if (pl) await applyPlayerActivityCatalogs(body, pl.id, skipUpdate);
     await applyPlayerHierarchyNoti(body, pl);
     if (pl) await applyBirthdayToHomeEnter(body, pl.id);
     applyActiveMarathonToHomeEnter(body);
@@ -333,7 +336,7 @@ register('Home:Enter', async (ctx) => {
   if (receivableGift !== null) decoded.HasReceivableGift = receivableGift;
   decoded.LoveInfo = loveInfo;
   setActiveSlots(decoded, activePromotion);
-  if (pl && !isSandbox()) await applyPlayerActivityCatalogs(decoded, pl.id);
+  if (pl) await applyPlayerActivityCatalogs(decoded, pl.id, skipUpdate);
   await applySandboxEvents(decoded);
   applySandboxHomeButtons(decoded);
   await applyPlayerHierarchyNoti(decoded, pl);
@@ -357,11 +360,10 @@ register('Home:Enter', async (ctx) => {
 const FRESH_HOME_LOGIN = '00015.resp-plain.Home:Login.bin';
 
 /**
- * Tasks are not implemented in sandbox; the captured login mission progress in
- * UpdatedData pops the "Login once a day" task toast on every login.
+ * Replaying captured progress would show the "Login once a day" task toast
+ * on every login. Mission:List reads the player's own state.
  */
-function dropSandboxLoginMissions(decoded: any): void {
-  if (!isSandbox()) return;
+function dropCapturedLoginMissions(decoded: any): void {
   const updated = decoded.CommonResponse?.UpdatedData;
   if (updated) delete updated.Missions;
 }
@@ -386,7 +388,8 @@ register('Home:Login', async (ctx) => {
       const hasValue = fields!.adv !== undefined || fields!.remind !== undefined;
       const hasCorpusField =
         decoded.BirthdayAdvInfo !== undefined || decoded.BirthdayRemindInfo !== undefined;
-      if (!hasValue && !hasCorpusField) return corpus;
+      if (!hasValue && !hasCorpusField && !decoded.CommonResponse?.UpdatedData?.Missions?.length) return corpus;
+      dropCapturedLoginMissions(decoded);
       await applyBirthdayToHomeLogin(decoded, pl.id, fields!);
       const w = new Writer();
       encodeMessage(HomeLoginResponse, decoded, w);
@@ -394,7 +397,7 @@ register('Home:Login', async (ctx) => {
     }
     const decoded = decodeMessage(HomeLoginResponse, new Reader(Uint8Array.from(corpus)));
     if (pl && fields) await applyBirthdayToHomeLogin(decoded, pl.id, fields);
-    dropSandboxLoginMissions(decoded);
+    dropCapturedLoginMissions(decoded);
     const w = new Writer();
     encodeMessage(HomeLoginResponse, decoded, w);
     return Buffer.from(w.toBytes());
@@ -409,12 +412,22 @@ register('Home:Login', async (ctx) => {
     decoded.CommonResponse.UpdatedData.User = withPlayerIdentity(user ?? capturedUser, user);
   }
   if (pl) await applyBirthdayToHomeLogin(decoded, pl.id);
-  dropSandboxLoginMissions(decoded);
+  dropCapturedLoginMissions(decoded);
   // The stone balances come from the players columns (single source of truth),
   // never from the captured account: a fresh player may have spent the stones
   // the capture still shows.
   const updated = decoded.CommonResponse?.UpdatedData as Decoded | undefined;
-  if (updated) updated.Balance = await readPlayerBalance(pl!.id);
+  if (updated) {
+    updated.Balance = await readPlayerBalance(pl!.id);
+    // The first-login capture contains an empty office and only the initial
+    // login count. Replaying either replaces the whole singleton on relog.
+    if (isSandbox() || await getSingleton(pl!.id, 'Company')) delete updated.Company;
+    if (updated.TotalCount) {
+      const totals = await getSingleton(pl!.id, 'TotalCount');
+      if (totals?.LoginCount) delete updated.TotalCount;
+      else if (totals) updated.TotalCount = { ...updated.TotalCount, ...totals };
+    }
+  }
   const w = new Writer();
   encodeMessage(HomeLoginResponse, decoded, w);
   return Buffer.from(w.toBytes());

@@ -330,6 +330,13 @@
       "when": 1796526585179,
       "tag": "0048_salary",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1798085121042,
+      "tag": "0049_ranking_fields",
+      "breakpoints": true
     }
   ]
 }

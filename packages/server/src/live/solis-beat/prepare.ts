@@ -29,6 +29,14 @@ export type Supplements = Pick<SoloMasterTables,
 export function prepareMatch(input: PreparedLiveInput, supplements: Supplements) {
   if (input.Users.length !== 1 && input.Users.length !== 2) throw new Error('Live requires one or two teams');
   const quest = row<SoloQuest>('SoloQuest', input.Quest);
+  const exercise = input.Users.length === 1 && input.Quest.AreaId === 'area-exercise' && quest.ID.startsWith('qt-exercise-');
+  const beatRate = exercise ? input.BeatScoreCoefficientPermil ?? 0 : 0;
+  if (!Number.isInteger(beatRate) || beatRate < 0 || beatRate > 4000) {
+    throw new Error('Invalid exercise beat score coefficient');
+  }
+  // Only the engine's critical roll reads Technique. Leave the displayed deck
+  // intact and allow CriticalRateUp to trigger in lessons without natural crits.
+  const disableBaseCritical = exercise && input.DisableBaseCriticalRate === true;
   // Formation preparation already resolved both the stage and event bonus skills.
   quest.LiveBonusGroupID = '';
   const master = newSoloMasterTables({
@@ -96,7 +104,7 @@ export function prepareMatch(input: PreparedLiveInput, supplements: Supplements)
         RoleType: BigInt(data.Type), InnateAttribute: data.Attribute - 1,
         Vocal: BigInt(card.Vocal ?? 0), Dance: BigInt(card.Dance ?? 0), Visual: BigInt(card.Visual ?? 0),
         Stamina: BigInt(card.StartStamina ?? card.Stamina ?? 0), MaxStamina: BigInt(card.Stamina ?? 0),
-        Mental: BigInt(card.Mental ?? 0), Technique: BigInt(card.Technique ?? 0),
+        Mental: BigInt(card.Mental ?? 0), Technique: disableBaseCritical ? 0n : BigInt(card.Technique ?? 0),
         StaticBeatBonus: bonus(18), StaticABonus: bonus(20), StaticSPBonus: bonus(22), StaticCritBonus: bonus(23),
         StaticFlatBeatAdd: bonus(17), StaticFlatAAdd: bonus(19), StaticFlatSPAdd: bonus(21),
         SkillCoolTimeReduction: [bonus(31), bonus(32), bonus(33)],
@@ -114,6 +122,8 @@ export function prepareMatch(input: PreparedLiveInput, supplements: Supplements)
     CardAudiences: audiences, HasCardAudiences: true, TotalAudience: audiences.reduce((a, b) => a + b, 0n),
   };
   return input.Users.length === 1
-    ? { mode: 'solo' as const, master, input: newSoloLiveInput({ ...common, LiveBonusSkills: bonusSkills[0] }) }
+    ? { mode: 'solo' as const, master, input: newSoloLiveInput({
+      ...common, LiveBonusSkills: bonusSkills[0], BeatRatePermille: BigInt(beatRate),
+    }) }
     : { mode: 'battle' as const, master, input: newBattleLiveInput({ ...common, LiveBonusSkills: bonusSkills }) };
 }

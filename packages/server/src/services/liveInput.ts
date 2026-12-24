@@ -1163,17 +1163,7 @@ export async function prepareNPC(
     const master = masters.get(s(info.CardId));
     if (master === undefined) failed('NPC card master missing');
     if (n(info.EvolutionLevel) !== 0) failed('NPC evolution preparation is not supported');
-    const parameter = await getCardParameter(s(master.CardParameterId), n(info.Level));
-    if (parameter === null) failed('NPC card parameter is missing from master');
-    const rarity = await getCardRarity(n(info.Rarity));
-    if (rarity === null) failed('NPC card rarity is missing from master');
-    const ratioBonus = n(rarity.ParameterBonusPermil);
-    const base = {
-      Vocal: calcAttr(n(parameter.Value), n(master.VocalRatioPermil), ratioBonus),
-      Dance: calcAttr(n(parameter.Value), n(master.DanceRatioPermil), ratioBonus),
-      Visual: calcAttr(n(parameter.Value), n(master.VisualRatioPermil), ratioBonus),
-      Stamina: calcAttr(n(parameter.StaminaValue), n(master.StaminaRatioPermil), ratioBonus),
-    };
+    const base = await liveBaseStats(master, n(info.Level), n(info.Rarity));
     for (const value of [base.Vocal, base.Dance, base.Visual]) {
       if (value > Number.MAX_SAFE_INTEGER - bonus.Primary) failed('NPC stat overflows');
     }
@@ -1221,6 +1211,20 @@ export async function prepareNPC(
 /** Port of Solis `prepareNPC`'s primary stat helper (`calcAttr`, card/calc.go). */
 function calcAttr(param: number, ratio: number, bonus: number): number {
   return Math.trunc(Math.trunc((param * ratio) / 1000) * bonus / 1000);
+}
+
+/** NPC and Exercise cards use the specified level and rarity, not the player's inventory. */
+export async function liveBaseStats(master: CardRow, level: number, rarity: number) {
+  const parameter = await getCardParameter(s(master.CardParameterId), level);
+  const grade = await getCardRarity(rarity);
+  if (!parameter || !grade) failed('live card parameter or rarity is missing from master');
+  const bonus = n(grade.ParameterBonusPermil);
+  return {
+    Vocal: calcAttr(n(parameter.Value), n(master.VocalRatioPermil), bonus),
+    Dance: calcAttr(n(parameter.Value), n(master.DanceRatioPermil), bonus),
+    Visual: calcAttr(n(parameter.Value), n(master.VisualRatioPermil), bonus),
+    Stamina: calcAttr(n(parameter.StaminaValue), n(master.StaminaRatioPermil), bonus),
+  };
 }
 
 /** Port of Solis `PrepareLiveQuestBonus`. */

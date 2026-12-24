@@ -395,14 +395,20 @@ check('LIVE page entry (Quest:Top) reaches the quest catalog', !SANDBOX_BLOCKED_
 check('Shop page entry (Shop:List) is blocked', SANDBOX_BLOCKED_RPCS.has('Shop:List'));
 check('home Roulette button (Roulette:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Roulette:Top'));
 check('home Login Bonus button (LoginBonus:List) is blocked', SANDBOX_BLOCKED_RPCS.has('LoginBonus:List'));
-check('home Task button (Mission:List) is blocked', SANDBOX_BLOCKED_RPCS.has('Mission:List'));
+check('home Task button can list local missions', !SANDBOX_BLOCKED_RPCS.has('Mission:List'));
 check(
   'home VENUS UNION button (Guild:Top / Guild:List) is blocked',
   SANDBOX_BLOCKED_RPCS.has('Guild:Top') && SANDBOX_BLOCKED_RPCS.has('Guild:List'),
 );
-check('home Manager Training button (Exercise:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Exercise:Top'));
+check('Manager Training lists local lessons', !SANDBOX_BLOCKED_RPCS.has('Exercise:Top'));
 check('home Invite Code button (Invite:Top) is blocked', SANDBOX_BLOCKED_RPCS.has('Invite:Top'));
-check('home Exchange button (Exchange:List) is blocked', SANDBOX_BLOCKED_RPCS.has('Exchange:List'));
+check('Exchange can open the catalog', !SANDBOX_BLOCKED_RPCS.has('Exchange:List'));
+check(
+  'fan event play and rankings are available in the sandbox',
+  !SANDBOX_BLOCKED_RPCS.has('Activity:GetFanEventRanking') &&
+    ['StartFanEvent', 'LoadFanEvent', 'FetchFanEventSteps', 'SaveFanEvent', 'FinishFanEvent']
+      .every((method) => !SANDBOX_BLOCKED_RPCS.has(`Activity:${method}`)),
+);
 check(
   'accessory screens (Enhance / LimitBreak / Sell) are blocked',
   ['Accessory:Enhance', 'Accessory:LimitBreak', 'Accessory:Sell'].every((name) =>

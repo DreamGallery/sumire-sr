@@ -11,6 +11,9 @@ import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 import { isSandbox } from '../profile.ts';
 import { sandboxCompanyGradeInfos, sandboxCompanyTrustLevelInfos, sandboxUserCompany } from '../profiles/sandbox/company.ts';
 import { refreshSnapshot, thisMonthCompanyPoint } from './salary.ts';
+import { accountOf, playerForAccount } from './activity.ts';
+import { companyRank, companyRanking } from './companyRanking.ts';
+import { score64, scoreValue } from '../live/score64.ts';
 
 const COMMON_RESPONSE_MSG = 'Solis.Common.Proto.Api.CommonResponse';
 const UPDATED_DATA_MSG = 'Solis.Common.Proto.Api.UpdatedData';
@@ -152,23 +155,21 @@ register(
     ctx.fastifyReq.log.info('company top');
     const masters = await listMissions();
     const now = Date.now();
-    const accountId = ctx.auth.ok ? ctx.auth.claims?.sub : undefined;
-    const [player] = accountId
-      ? await db.select({ id: players.id }).from(players).where(eq(players.accountId, accountId)).limit(1)
-      : [];
-    const thisMonthSalaryPoint = player
-      ? await withPlayerTx(player.id, async (tx) => {
-          await refreshSnapshot(player.id, now, tx);
-          return thisMonthCompanyPoint(player.id, now, tx);
-        })
-      : 0;
+    const player = await playerForAccount(accountOf(ctx), ctx.name);
+    const { rank, thisMonthSalaryPoint } = await withPlayerTx(player.id, async (tx) => {
+      await refreshSnapshot(player.id, now, tx);
+      return {
+        rank: await companyRank(player.id, null, tx),
+        thisMonthSalaryPoint: await thisMonthCompanyPoint(player.id, now, tx),
+      };
+    });
     return {
       __msg: '',
       // Sandbox shows the maxed office rank, so every grade and trust level is done.
       CompanyGradeInfos: isSandbox() ? sandboxCompanyGradeInfos() : [],
       TrustMissionInfos: trustMissionInfos(masters),
       TrustLevelInfos: isSandbox() ? sandboxCompanyTrustLevelInfos() : [],
-      CurrentRank: 1,
+      CurrentRank: rank,
       ReceivableLevelRewardEnjoyCharacterIds: [],
       ThisMonthSalaryPoint: thisMonthSalaryPoint,
       DokanInfos: [],
@@ -184,7 +185,8 @@ register(
 register(
   'Company:EnjoyCharacterTop',
   async (ctx) => {
-    const characterId = String((ctx.request as any)?.CharacterId ?? '');
+    const characterId = String(ctx.request?.CharacterId ?? '');
+    const player = await playerForAccount(accountOf(ctx), ctx.name);
     ctx.fastifyReq.log.info({ characterId }, 'company enjoy character top');
     const masters = await listMissions();
     return {
@@ -201,7 +203,7 @@ register(
           ]
         : [],
       MissionInfos: enjoyMissionInfos(masters, characterId),
-      CurrentRank: 1,
+      CurrentRank: characterId ? await companyRank(player.id, characterId, db) : 0,
       CommonResponse: commonResponse(),
     } as Decoded;
   },
@@ -252,13 +254,14 @@ register(
         throw new Error(`Company:UseEnjoyObtainPointItem: character ${characterId} is not owned`);
       }
 
+      const point = scoreValue(score64(character.CompanyEnjoyPoint) + score64(obtainPoint) * score64(amount));
       await spendItem(pl.id, itemId, amount, tx);
       const remaining = await getItemAmount(pl.id, itemId, tx);
 
       const updatedCharacter = {
         ...character,
         __msg: USER_CHARACTER_MSG,
-        CompanyEnjoyPoint: Number(character.CompanyEnjoyPoint ?? 0) + obtainPoint * amount,
+        CompanyEnjoyPoint: point,
       } as Decoded;
       await putElements(pl.id, 'Characters', [updatedCharacter], tx);
 
@@ -283,11 +286,24 @@ register(
   { ownsState: true },
 );
 
+register('Company:ListRanking', async (ctx) => {
+  const player = await playerForAccount(accountOf(ctx), ctx.name);
+  const board = await companyRanking(player.id, null, db);
+  return { __msg: ctx.responseShape, ...board, CommonResponse: commonResponse() };
+}, { ownsState: true });
+
+register('Company:ListEnjoyCharacterRanking', async (ctx) => {
+  const player = await playerForAccount(accountOf(ctx), ctx.name);
+  const characterId = String(ctx.request?.CharacterId ?? '');
+  if (!characterId) throw new Error('Company:ListEnjoyCharacterRanking: CharacterId is required');
+  const board = await companyRanking(player.id, characterId, db);
+  if (!board.SelfRank) throw new Error('Company:ListEnjoyCharacterRanking: character is not owned');
+  return { __msg: ctx.responseShape, ...board, CommonResponse: commonResponse() };
+}, { ownsState: true });
+
 for (const name of [
-  'Company:ListRanking',
   'Company:ReceiveGradeRewards',
   'Company:BulkReceiveMission',
-  'Company:ListEnjoyCharacterRanking',
   'Company:ReceiveEnjoyCharacterLevelRewards',
   'Company:BulkReceiveEnjoy',
   'Company:BulkReceiveEnjoyCharacterLevelRewards',

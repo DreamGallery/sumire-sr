@@ -11,17 +11,11 @@ export const SANDBOX_BLOCKED_RPCS: ReadonlySet<string> = new Set([
   'Roulette:Top',
   // Home Login Bonus button.
   'LoginBonus:List',
-  // Home Task (missions) button.
-  'Mission:List',
   // Home VENUS UNION (guild) button.
   'Guild:Top',
   'Guild:List',
-  // Home Manager Training button.
-  'Exercise:Top',
   // Home Invite Code button.
   'Invite:Top',
-  // Home Exchange button.
-  'Exchange:List',
   // Accessory screens (accessories are removed from the sandbox inventory).
   'Accessory:Enhance',
   'Accessory:LimitBreak',

@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
 """Phase A2 — lock the features the sandbox does not implement.
 
-Fan Event, Promotion and Refresh are client-local screens: the client opens
-them without any RPC, so the server cannot answer a tap with the
-"not implemented" dialog. Their entry points are gated by `FunctionLock` types
-1-3 (ActivityFanEvent, ActivityPromotion, ActivityRefresh), which the client
-evaluates from the master data. This adds a condition that never opens
-(`Term.NowAfter` far in the future) whose description reads "Not implemented",
-points those three locks at it, and refreshes the manifest version so the
-client re-syncs.
+Promotion opens locally, so the client checks FunctionLock before any RPC.
+Point it at a condition that never opens (`Term.NowAfter` far in the future)
+whose description reads "Not implemented". Leave the original entry conditions
+for Fan Event, Refresh and Manager Training in place.
 
 The same condition also locks the other unimplemented home features, so their
 buttons show as locked with "Not implemented" (their entry RPCs are refused in
-`fastify-api/src/profiles/sandbox/blockedRpcs.ts` as a backstop): accessory
-crafting and limit break, Lv Assist, Union, Renewal, friend invitation,
-Manager Training and Roulette.
+`packages/server/src/profiles/sandbox/blockedRpcs.ts` as a backstop): accessory
+crafting and limit break, Lv Assist, Union, Renewal, friend invitation and Roulette.
 
 Requires: sqlcipher3 (Python), node (proto decode/encode helper).
 """
@@ -32,11 +27,11 @@ BASE = os.path.join(os.environ.get('SUMIRE_DATA_DIR') or REPO_ROOT, 'phaseA2')
 HELPER = f'{BASE}/script/patch_lock_activity.ts'
 CONDITION_ID = 'cd-sumire-not-implemented'
 DESCRIPTION = 'Not implemented'
-# FunctionLockType: ActivityFanEvent 1, ActivityPromotion 2, ActivityRefresh 3,
+# FunctionLockType: ActivityPromotion 2,
 # AccessoryEnhance 10, CardSupport 11 (Lv Assist), Guild 12 (Union),
 # CardReset 15 (Renewal), AccessoryLimitBreak 19, Invite 21, InviteHost 23,
-# Exercise 27 (Manager Training), Roulette 36.
-LOCK_TYPES = (1, 2, 3, 10, 11, 12, 15, 19, 21, 23, 27, 36)
+# Roulette 36.
+LOCK_TYPES = (2, 10, 11, 12, 15, 19, 21, 23, 36)
 
 MANIFEST = f'{BASE}/out/manifest.json'
 TABLES_JSON = f'{BASE}/out/tables.json'

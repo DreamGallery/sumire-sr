@@ -3,6 +3,7 @@
 // 500 on Notice:Get.
 import { register } from './handlers.ts';
 import type { RpcContext } from './handlers.ts';
+import { accountOf } from './activity.ts';
 
 const COMMON_RESPONSE_MSG = 'Solis.Common.Proto.Api.CommonResponse';
 const UPDATED_DATA_MSG = 'Solis.Common.Proto.Api.UpdatedData';
@@ -15,6 +16,11 @@ function commonResponse(): Record<string, unknown> {
     DeletedData: { __msg: DELETED_DATA_MSG },
   };
 }
+
+register('Dokan:List', ctx => {
+  accountOf(ctx);
+  return { __msg: ctx.responseShape, DokanInfos: [], IsNeedReCall: false, CommonResponse: commonResponse() };
+});
 
 register('Notice:Get', (ctx: RpcContext) => {
   const req = (ctx.request ?? {}) as Record<string, unknown>;

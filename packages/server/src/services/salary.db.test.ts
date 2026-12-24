@@ -32,6 +32,8 @@ const { deleteTestPlayers, isDatabaseUnreachable } = testDb;
 const { getCompanySalarySetting, listSalaries } = master;
 
 await import('@sumire-sr/protocol/gen/registry.ts');
+const { withPlayerTx } = await import('../db/tx.ts');
+const { recordFanEventBest } = await import('./activityFanEventRanking.ts');
 await Promise.all([import('./home.ts'), import('./salaryRpc.ts')]);
 
 const JST = (value: string): number => Date.parse(value);
@@ -68,9 +70,10 @@ after(async () => {
   }
 });
 
-function ready(t: TestContext): void {
+function ready(t: TestContext): boolean {
   if (!databaseAvailable) t.skip('PostgreSQL is not reachable');
-  if (!mastersAvailable) t.skip('Salary and CompanySalarySetting masters are not seeded');
+  else if (!mastersAvailable) t.skip('Salary and CompanySalarySetting masters are not seeded');
+  return databaseAvailable && mastersAvailable;
 }
 
 async function newPlayer(highestSalary = 0): Promise<{ accountId: string; playerId: string }> {
@@ -153,8 +156,53 @@ function updatedData(response: Decoded): Decoded {
   return common.UpdatedData as Decoded;
 }
 
+test('refresh and individually capped fan event hours cross an activity bonus threshold', async t => {
+  if (!ready(t)) return;
+  const { playerId } = await newPlayer();
+  const hour = 3600000;
+  await recordAttendance(playerId, FIRST_DAY);
+  await withPlayerTx(playerId, async tx => {
+    await salary.recordActivity(playerId, FIRST_DAY, FIRST_DAY + 2 * hour, 3, SAME_DAY_LATER, tx);
+    for (const maxStep of [1008, 1152, 1296]) {
+      const slot = { MaxStep: maxStep, FinishTime: SECOND_DAY + 10 * hour };
+      const end = salary.fanEventWorkEnd(SECOND_DAY, slot, 25000);
+      await salary.recordActivity(playerId, SECOND_DAY, end, 1, THIRD_DAY, tx);
+    }
+  });
+  const slip = await pendingPayslip(playerId, PAY_TIME);
+  assert.equal(slip?.ActivityHours, 30);
+  assert.equal(slip?.ActivityBonus, 20);
+});
+
+test('fan event bests keep their winning lineup and contribute once to the payslip', async t => {
+  if (!ready(t)) return;
+  const { accountId, playerId } = await newPlayer();
+  await putSingleton(playerId, 'User', { DivisionId: playerId, ManagerLevel: 30 });
+  await recordAttendance(playerId, FIRST_DAY);
+  const ranking = (id: string) => call('Activity:GetFanEventRanking', accountId, { ActivityFanEventId: id });
+  const record = (id: string, points: number, prefix: string) => withPlayerTx(playerId, tx =>
+    recordFanEventBest(playerId, {
+      ActivityFanEventId: id,
+      Characters: [1, 2, 3].map(i => ({ CharacterId: prefix + i, ActivityPoint: i === 1 ? points - 2 : 1 })),
+    }, SAME_DAY_LATER, tx));
+  const event = 'act-fan-01';
+  assert.equal((await ranking(event)).SelfRank, 0);
+  await assert.rejects(ranking('unknown'), /unknown event/);
+  assert.equal(await record(event, 3000000, 'a'), true);
+  assert.equal(await record(event, 3000000, 'b'), false);
+  assert.equal(await record(event, 2000000, 'c'), false);
+  const board = await ranking(event);
+  assert.equal(board.SelfRank, 1);
+  assert.equal(board.SelfScore, 3000000);
+  assert.deepEqual(board.RankInfos[0].CharacterIds, ['a1', 'a2', 'a3']);
+  assert.equal(await record('act-fan-02', 5000000, 'd'), true);
+  const pending = await pendingPayslip(playerId, PAY_TIME);
+  assert.equal(Number(pending?.TotalFanEventScore), 8000000);
+  assert.equal(pending?.FanEventScoreBonus, 250);
+});
+
 test('attendance dedupes JST days, closes at pay time, and pays exactly once', async (t) => {
-  ready(t);
+  if (!ready(t)) return;
   const { accountId, playerId } = await newPlayer();
   await recordAttendance(playerId, FIRST_DAY);
   await recordAttendance(playerId, SAME_DAY_LATER);
@@ -195,7 +243,7 @@ test('attendance dedupes JST days, closes at pay time, and pays exactly once', a
 });
 
 test('pay rejects before pay time, a missing month, and month 13', async (t) => {
-  ready(t);
+  if (!ready(t)) return;
   const { accountId, playerId } = await newPlayer();
   await recordAttendance(playerId, FIRST_DAY);
   const balanceBefore = await getCurrency(playerId, 'freeJewel');
@@ -221,7 +269,7 @@ test('pay rejects before pay time, a missing month, and month 13', async (t) => 
 });
 
 test('attendance after the JST measurement end is not counted', async (t) => {
-  ready(t);
+  if (!ready(t)) return;
   const { playerId } = await newPlayer();
   await recordAttendance(playerId, JST('2026-10-30T23:59:00+09:00'));
   await recordAttendance(playerId, JST('2026-10-31T00:30:00+09:00'));
@@ -236,7 +284,7 @@ test('attendance after the JST measurement end is not counted', async (t) => {
 });
 
 test('unlocked official company points use the 500-permil salary setting', async (t) => {
-  ready(t);
+  if (!ready(t)) return;
   assert.equal(isSandbox(), false);
   const { accountId, playerId } = await newPlayer();
   await putSingleton(playerId, 'Company', {
@@ -265,7 +313,7 @@ test('unlocked official company points use the 500-permil salary setting', async
 });
 
 test('HighestSalary increases only for a larger payout', async (t) => {
-  ready(t);
+  if (!ready(t)) return;
   const high = await newPlayer();
   const low = await newPlayer();
   await recordAttendance(high.playerId, FIRST_DAY);
@@ -295,7 +343,7 @@ test('HighestSalary increases only for a larger payout', async (t) => {
 });
 
 test('Salary:GetPayslip returns only the requested closed month', async (t) => {
-  ready(t);
+  if (!ready(t)) return;
   const { accountId, playerId } = await newPlayer();
   await recordAttendance(playerId, FIRST_DAY);
   enableClock(t, PAY_TIME);
@@ -313,7 +361,7 @@ test('Salary:GetPayslip returns only the requested closed month', async (t) => {
 });
 
 test('Home:Login and Home:Enter use the same salary attendance rules', async (t) => {
-  ready(t);
+  if (!ready(t)) return;
   const { accountId } = await newPlayer();
   await loadCorpus();
 

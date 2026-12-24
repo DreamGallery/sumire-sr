@@ -4,9 +4,16 @@ import { db } from '../db/client.ts';
 import { withPlayerTx } from '../db/tx.ts';
 import { players } from '../db/schema.ts';
 import { alreadyClaimed, claimOnce } from '../db/claims.ts';
-import { getMission } from '../master/index.ts';
+import { getMission, listMissions } from '../master/index.ts';
+import { accountOf, commonResponse, playerForAccount } from './activity.ts';
+import { ConditionEvaluator } from './conditions.ts';
+import {
+  freshMission, missionExpired, missionPeriod, regularMission, REGULAR_CATEGORIES,
+  MISSION_STATUS_CLEAR, MISSION_STATUS_NOT_RECEIVED, MISSION_STATUS_PROGRESS, MissionType,
+} from './missionProgress.ts';
+import { score64, scoreValue } from '../live/score64.ts';
 import { applyRewardRefs } from '../master/reward.ts';
-import { listElements, putElements } from './playerState.ts';
+import { getSingleton, listElements, putElements } from './playerState.ts';
 import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 
 const MISSION_RESPONSE_MSG = 'Solis.Common.Proto.Api.MissionReceiveResponse';
@@ -17,6 +24,70 @@ const USER_MISSION_MSG = 'Solis.Common.Proto.Transaction.UserMission';
 const URL_TRANSITION_RESPONSE_MSG = 'Solis.Common.Proto.Api.MissionURLTransitionResponse';
 
 const STATUS_RECEIVED = 4;
+
+register('Mission:List', async ctx => {
+  const player = await playerForAccount(accountOf(ctx), ctx.name);
+  const catalog = (await listMissions()).filter(regularMission).sort((a, b) =>
+    REGULAR_CATEGORIES.indexOf(Number(a.CategoryType)) - REGULAR_CATEGORIES.indexOf(Number(b.CategoryType)) ||
+    (a.Id < b.Id ? -1 : a.Id > b.Id ? 1 : 0));
+  return withPlayerTx(player.id, async tx => {
+    const now = Date.now();
+    const conditions = new ConditionEvaluator(player.id, now, tx);
+    await conditions.prime(catalog.map(m => m.ViewConditionId ?? ''));
+    const rows = await listElements(player.id, 'Missions', tx);
+    const byId = new Map(rows.map(row => [row.MissionId, row]));
+    const totals = await getSingleton(player.id, 'TotalCount', tx);
+    const clears = new Set((await listElements(player.id, 'Quests', tx)).filter(q => q.LastClearedTime).map(q => q.QuestId));
+    const characters = await listElements(player.id, 'Characters', tx);
+    // Reconstruct only lower bounds backed by this player's persisted state.
+    const progressFloor = (master: Decoded) => {
+      if (master.CategoryType !== 3) return 0;
+      const targets: string[] = master.TargetIds ?? [];
+      switch (master.MissionType) {
+        case MissionType.LoginTotalCount: return totals?.LoginCount;
+        case MissionType.PhotoShootTotalCount: return totals?.PhotoShootCount;
+        case MissionType.PointGoldTotalAmount: return totals?.PointGoldAmount;
+        case MissionType.ManagerLevelAchievement: return player.level;
+        case MissionType.QuestMainClearCount: return targets.filter(id => clears.has(id)).length;
+        case MissionType.QuestAllClearCount: return targets.length ? 0 : clears.size;
+        case MissionType.ReliabilityAchievement:
+          return Math.max(0, ...characters.filter(c => targets.includes(c.CharacterId)).map(c => Number(c.Reliability ?? 0)));
+        default: return 0;
+      }
+    };
+    const visible: Decoded[] = [];
+    const changed: Decoded[] = [];
+    for (const master of catalog) {
+      if (!(await conditions.satisfied(master.ViewConditionId))) continue;
+      const tiers = master.Progresses as Decoded[] | null;
+      if (!tiers?.length) continue;
+      let row = byId.get(master.Id);
+      const reset = !row || missionExpired(Number(master.CategoryType), row, now);
+      if (reset) row = freshMission(master, now);
+      if (!row) continue;
+      const previous = score64(row.Progress);
+      const floor = score64(progressFloor(master));
+      if (row.StatusType !== STATUS_RECEIVED && floor > previous) {
+        const cap = tiers.reduce((n, t) => score64(t.Threshold) > n ? score64(t.Threshold) : n, 0n);
+        const value = floor < cap ? floor : cap;
+        if (value > previous) {
+          row.Progress = scoreValue(value);
+          row.LastUpdateTime = now;
+          if (value >= score64(row.CurrentThreshold)) {
+            row.StatusType = value === score64(row.CurrentThreshold) ? MISSION_STATUS_CLEAR : MISSION_STATUS_NOT_RECEIVED;
+          }
+        }
+      }
+      if (reset || previous !== score64(row.Progress)) changed.push(row);
+      visible.push(row);
+    }
+    if (changed.length) await putElements(player.id, 'Missions', changed, tx);
+    return {
+      __msg: ctx.responseShape, UserMissions: visible,
+      CommonResponse: commonResponse({ __msg: UPDATED_DATA_MSG, Missions: changed }),
+    };
+  });
+}, { ownsState: true });
 
 /**
  * `Mission:Receive` — server-authoritative. For each requested mission it finds
@@ -47,26 +118,35 @@ register(
       const current = await listElements(pl.id, 'Missions', tx);
       const byId = new Map(current.map((m) => [String(m.MissionId), m]));
 
-      for (const missionId of ids) {
+      const now = Date.now();
+      const conditions = new ConditionEvaluator(pl.id, now, tx);
+      for (const missionId of new Set(ids)) {
         const mission = await getMission(missionId);
         const progresses = (mission?.Progresses as Decoded[] | null) ?? [];
         if (!progresses.length) continue;
 
         const um = byId.get(missionId);
+        const general = mission && regularMission(mission);
+        const category = Number(mission?.CategoryType);
+        if (general && (!um || ![MISSION_STATUS_CLEAR, MISSION_STATUS_NOT_RECEIVED].includes(um.StatusType) ||
+            missionExpired(category, um, now) || !(await conditions.satisfied(mission.ViewConditionId)))) continue;
+        const period = general ? missionPeriod(category, now) : 0;
+        const claimKey = (threshold: unknown) => [missionId, String(threshold), ...(period ? [period] : [])].join(':');
         let chosen: Decoded | null = null;
         for (const p of progresses) {
-          const threshold = Number(p.Threshold ?? 0);
-          if (!(await alreadyClaimed(pl.id, 'mission', `${missionId}:${threshold}`, tx))) {
+          const threshold = score64(p.Threshold);
+          if (general && threshold !== score64(um?.CurrentThreshold)) continue;
+          if (!(await alreadyClaimed(pl.id, 'mission', claimKey(threshold), tx))) {
             chosen = p;
             break;
           }
         }
         if (!chosen) continue;
-        const threshold = Number(chosen.Threshold ?? 0);
-        const progress = Number(um?.Progress ?? threshold);
+        const threshold = score64(chosen.Threshold);
+        const progress = score64(um?.Progress ?? (general ? 0 : threshold));
         if (progress < threshold) continue;
 
-        const won = await claimOnce(pl.id, 'mission', `${missionId}:${threshold}`, tx);
+        const won = await claimOnce(pl.id, 'mission', claimKey(threshold), tx);
         if (!won) continue;
 
         const rewardSet = chosen.RewardSetId == null ? null : String(chosen.RewardSetId);
@@ -80,14 +160,16 @@ register(
           }
         }
 
-        const next = progresses.find((p) => Number(p.Threshold ?? 0) > threshold);
+        const next = progresses.find((p) => score64(p.Threshold) > threshold);
+        let status = STATUS_RECEIVED;
+        if (general && next) status = progress >= score64(next.Threshold) ? MISSION_STATUS_CLEAR : MISSION_STATUS_PROGRESS;
         const updatedMission: Decoded = {
           __msg: USER_MISSION_MSG,
           MissionId: missionId,
-          CurrentThreshold: next ? Number(next.Threshold) : threshold,
-          Progress: progress,
-          StatusType: STATUS_RECEIVED,
-          LastUpdateTime: Date.now(),
+          CurrentThreshold: scoreValue(next?.Threshold ?? threshold),
+          Progress: scoreValue(progress),
+          StatusType: status,
+          LastUpdateTime: general ? um?.LastUpdateTime ?? now : now,
         } as Decoded;
         missions.push(updatedMission);
       }

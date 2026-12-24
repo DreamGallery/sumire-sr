@@ -10,6 +10,8 @@ import {
   listSalaries,
 } from '../master/index.ts';
 import { loadUserHierarchy } from './hierarchy.ts';
+import { FAN_EVENT_RANKINGS, FAN_EVENT_RUN, REFRESH_RUN } from './activityCatalog.ts';
+import { score64 } from '../live/score64.ts';
 import { getSingleton, listElements } from './playerState.ts';
 
 const JST_OFFSET_MILLIS = 9 * 60 * 60 * 1000;
@@ -216,6 +218,22 @@ async function upsertSalary(
     .execute();
 }
 
+export function totalFanEventScore(rankings: Decoded | null): bigint {
+  let total = 0n;
+  for (const best of Object.values(rankings ?? {})) {
+    let score: bigint;
+    try {
+      score = score64(best.BestScore);
+    } catch (cause) {
+      if (!(cause instanceof RangeError)) throw cause;
+      throw new Error('salary fan event score overflows', { cause });
+    }
+    if (total > MAX_INT64 - score) throw new Error('salary fan event score overflows');
+    total += score;
+  }
+  return total;
+}
+
 async function snapshot(
   playerId: string,
   state: SalaryState,
@@ -273,8 +291,7 @@ async function snapshot(
   }
   payslip.TotalFanAmount = fans;
 
-  // not ported: UserFanEventRanking is not stored by sumire.
-  payslip.TotalFanEventScore = 0;
+  payslip.TotalFanEventScore = totalFanEventScore(await getSingleton(playerId, FAN_EVENT_RANKINGS, exec));
   // not ported: sumire has no GvgHighestPoint state.
   payslip.GvgHighestPoint = 0;
   // not ported: sumire has no TotalContestScore state.
@@ -482,6 +499,12 @@ function activityIncrement(millis: bigint, elapsed: number, count: number): bigi
   return increment;
 }
 
+// Foreground steps can shorten a run. A late claim or a delayed finish
+// timestamp must never exceed this idol's full background step budget.
+export function fanEventWorkEnd(start: number, participant: Decoded, stepMillis: number): number {
+  return Math.min(Number(participant.FinishTime), start + Number(participant.MaxStep) * stepMillis);
+}
+
 export async function recordActivity(
   playerId: string,
   startMs: number,
@@ -490,7 +513,8 @@ export async function recordActivity(
   now: number,
   exec: Executor = db,
 ): Promise<void> {
-  if (startMs <= 0 || endMs <= startMs || characters <= 0) return;
+  if (!Number.isSafeInteger(characters) || characters <= 0) throw new Error('salary activity time overflows');
+  if (startMs <= 0 || endMs <= startMs) return;
   await closeMeasurements(playerId, now, exec);
   let cursor = startMs;
   while (cursor < endMs) {
@@ -539,6 +563,13 @@ async function creditActiveWork(
     );
   }
 
-  // not ported: RefreshRun is not persisted by sumire (home.ts does not serve refresh).
-  // not ported: FanEventRun and UserFanEventRanking are not persisted by sumire.
+  const refresh = await getSingleton(playerId, REFRESH_RUN, exec);
+  if (refresh) add(Number(refresh.StartTime), Number(refresh.FinishTime), refresh.Characters.length);
+  const fan = await getSingleton(playerId, FAN_EVENT_RUN, exec);
+  if (fan?.Progress) {
+    const start = Number(fan.Progress.StartTime);
+    for (const participant of fan.Progress.Characters) {
+      add(start, fanEventWorkEnd(start, participant, fan.BackgroundMillis), 1);
+    }
+  }
 }

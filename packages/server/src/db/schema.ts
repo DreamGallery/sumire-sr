@@ -224,11 +224,16 @@ export const playerEntities = pgTable(
     entityKey: text('entity_key').notNull(),
     ordinal: integer('ordinal').notNull(),
     blob: text('blob').notNull(),
+    ranking: jsonb('ranking').$type<Record<string, string>>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
     uniqueIndex('player_entities_player_kind_ordinal_idx').on(t.playerId, t.kind, t.ordinal),
     index('player_entities_player_kind_idx').on(t.playerId, t.kind),
+    index('player_entities_ranking_idx').on(t.kind, t.entityKey, t.playerId)
+      .where(sql`${t.ranking} is not null`),
+    index('player_entities_division_idx').on(sql`(${t.ranking}->>'division')`, t.playerId)
+      .where(sql`${t.kind} = 'User'`),
   ],
 );
 

@@ -5,3 +5,4 @@
 // (the `master:overlay` CLI) must import this module so the registry is not
 // empty. Add every new source module here as well.
 import '../race/plugin.ts';
+import './activityLocks.ts';
