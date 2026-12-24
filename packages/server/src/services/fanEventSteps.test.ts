@@ -94,6 +94,37 @@ test('fan event save rejects invalid participants, unearned reductions and point
   assert.throws(() => save(batch(1)), /point gain/);
 });
 
+test('a single oversized step rejects the entire batch, even below the int32 limit', () => {
+  const run = fixture();
+  run.BasePoints.c = 79;
+  const before = structuredClone(run);
+  assert.throws(() => applyFanEventResults(run, batch(1), start + 5000), /exceeds maximum/);
+  assert.deepEqual(run, before);
+  run.BasePoints.c = 80;
+  applyFanEventResults(run, batch(1), start + 5000);
+  assert.equal(run.Progress.Characters[2].ActivityPoint, 80);
+});
+
+test('perfect taps stack FEVER and cheer only on the issued character and inclusive steps', () => {
+  const run = fixture();
+  run.SuperModeValue = run.CheerEffectPermil = 4000;
+  run.BasePoints.a = 2828;
+  run.SuperModeEffects.push({ TargetCharacterId: 'a', StartStep: 2, EndStep: 3 });
+  run.CheerEffects.push({ TargetCharacterId: 'a', SupportCharacterId: 'd', StartStep: 3, EndStep: 4 });
+  for (const [i, limit] of [2828, 14140, 70700, 14140, 2828].entries()) {
+    const now = start + (i + 1) * 5000;
+    const results = batch(i + 1);
+    results[0].StepResults[0].ActivityPoint = limit + 1;
+    assert.throws(() => applyFanEventResults(run, results, now), /exceeds maximum/);
+    results[0].StepResults[0].ActivityPoint = limit;
+    results[1].StepResults[0].ActivityPoint = 101;
+    assert.throws(() => applyFanEventResults(run, results, now), /exceeds maximum/);
+    results[1].StepResults[0].ActivityPoint = 100;
+    applyFanEventResults(run, results, now);
+  }
+  assert.equal(run.Progress.Characters[0].ActivityPoint, 104636);
+});
+
 test('one FEVER item charges one gauge and offers 25 steps, cheer lasts 20 steps on one target', () => {
   const run = fixture();
   assert.throws(() => activateFanEventEffects(run, '', true, participants), /insufficient cheer/);

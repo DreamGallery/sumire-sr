@@ -132,6 +132,10 @@ test('a fan event persists its steps and settles exactly once after background c
     await assert.rejects(save(80), /not elapsed/);
     now += run.ForegroundMillis;
     await assert.rejects(save(-1), /point gain/);
+    // The FEVER item in this request only affects subsequent steps.
+    const before = await getSingleton(id, FAN_EVENT_RANKINGS);
+    await assert.rejects(save(run.BasePoints[ids[2]] + 1), /exceeds maximum/);
+    assert.deepEqual(await getSingleton(id, FAN_EVENT_RANKINGS), before);
     assert.deepEqual(await getSingleton(id, FAN_EVENT_RUN), run);
     assert.equal(await getItemAmount(id, fever), 1);
     const saved = await save(80);

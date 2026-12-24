@@ -70,7 +70,7 @@ export function issueFanEventSteps(run: FanEventRun, cursors: number[]): Decoded
 }
 
 // The client computes tap quality and the resulting points. The server checks
-// each reported step against its own cursor, elapsed time and FEVER ranges.
+// the maximum tap value using only effects already issued for that step.
 export function applyFanEventResults(run: FanEventRun, results: Decoded[], now: number) {
   const progress = run.Progress;
   const characters: Decoded[] = progress.Characters;
@@ -100,7 +100,14 @@ export function applyFanEventResults(run: FanEventRun, results: Decoded[], now: 
       }
       elapsed += run.ForegroundMillis - reduction;
       if (elapsed > available) invalid('steps have not elapsed');
-      points = addPoints(points, step.ActivityPoint ?? 0);
+      const cheering = fanEventEffectAt(run.CheerEffects, c.CharacterId, step.Step);
+      // Perfect taps earn the full base, not the intermediate (idle) coefficient.
+      const limit = Math.floor(run.BasePoints[c.CharacterId] *
+        (fever ? 1000 + run.SuperModeValue : 1000) *
+        (cheering ? 1000 + run.CheerEffectPermil : 1000) / 1_000_000);
+      const gain = step.ActivityPoint ?? 0;
+      if (!Number.isSafeInteger(limit) || gain > limit) invalid('step point gain exceeds maximum');
+      points = addPoints(points, gain);
       if (fanEventStepHasSpecialFan(run, c.CharacterId, step.Step)) {
         cheer = addPoints(cheer, progress.SpecialFanCheerPoint);
       }
