@@ -1,3 +1,4 @@
+import { ERROR_CODE, rejectRequest } from './errors.ts';
 import { register } from './handlers.ts';
 import { withPlayerTx, type Executor } from '../db/tx.ts';
 import {
@@ -159,7 +160,7 @@ async function saveState(playerId: string, state: PromotionState, exec: Executor
 }
 
 function requireRun(state: PromotionState): PromotionRun {
-  if (!state.Run) throw new Error('no promotion is active');
+  if (!state.Run) rejectRequest('no promotion is active');
   return state.Run;
 }
 
@@ -297,7 +298,7 @@ export async function validateActivityLineup(
     costumeIds.length !== LINEUP_SIZE ||
     hairIds.length !== LINEUP_SIZE
   ) {
-    throw new Error(`activity lineup must contain exactly ${LINEUP_SIZE} characters`);
+    rejectRequest(`activity lineup must contain exactly ${LINEUP_SIZE} characters`, ERROR_CODE.INVALID_ARGUMENT);
   }
   const performance = await getActivityPerformance(performanceId);
   if (!performance) throw new Error(`activity performance ${performanceId} is missing`);
@@ -322,33 +323,33 @@ export async function validateActivityLineup(
     const costumeId = String(costumeIds[index] ?? '');
     const hairId = String(hairIds[index] ?? '');
     if (!characterId || !costumeId || !hairId) {
-      throw new Error('character, costume and hair ids are required');
+      rejectRequest('character, costume and hair ids are required', ERROR_CODE.INVALID_ARGUMENT);
     }
-    if (seen.has(characterId)) throw new Error('activity characters must be unique');
+    if (seen.has(characterId)) rejectRequest('activity characters must be unique', ERROR_CODE.INVALID_ARGUMENT);
     seen.add(characterId);
 
     const character = roster.get(characterId);
-    if (!character) throw new Error('character is not owned');
-    if (character.InActivity) throw new Error('character is already in an activity');
+    if (!character) rejectRequest('character is not owned');
+    if (character.InActivity) rejectRequest('character is already in an activity');
     if (await reconcileCharacterStamina(character, now)) dirty.push(character);
-    if (!costumes.has(costumeId)) throw new Error('costume is not owned');
-    if (!hairs.has(hairId)) throw new Error('hair is not owned');
+    if (!costumes.has(costumeId)) rejectRequest('costume is not owned');
+    if (!hairs.has(hairId)) rejectRequest('hair is not owned');
 
     const costume = await getCostume(costumeId);
     const hair = await getHair(hairId);
     if (!costume || !hair) throw new Error('costume or hair master is missing');
     if (String(costume.CharacterId ?? '') !== characterId || String(hair.CharacterId ?? '') !== characterId) {
-      throw new Error('costume or hair belongs to another character');
+      rejectRequest('costume or hair belongs to another character', ERROR_CODE.INVALID_ARGUMENT);
     }
     if (allowedCostumeTypes.length > 0 && !allowedCostumeTypes.includes(String(costume.CostumeTypeId ?? ''))) {
-      throw new Error('costume type is unavailable for this activity');
+      rejectRequest('costume type is unavailable for this activity', ERROR_CODE.INVALID_ARGUMENT);
     }
     const notWearable = Array.isArray(hair.NotWearableCostumeIds)
       ? (hair.NotWearableCostumeIds as string[])
       : [];
     const wearable = Array.isArray(hair.WearableCostumeIds) ? (hair.WearableCostumeIds as string[]) : [];
     if (notWearable.includes(costumeId) || (wearable.length > 0 && !wearable.includes(costumeId))) {
-      throw new Error('hair cannot be worn with costume');
+      rejectRequest('hair cannot be worn with costume', ERROR_CODE.INVALID_ARGUMENT);
     }
 
     characters.push(character);
@@ -559,8 +560,8 @@ async function settlePromotionRewards(
   run: PromotionRun,
   state: PromotionState,
   characters: Decoded[],
-  finish: boolean,
   exec: Executor,
+  releasedAt?: number,
 ): Promise<Settlement> {
   const updated: Decoded = { __msg: UPDATED_DATA_MSG } as Decoded;
   if (!state.AccountingInitialized) {
@@ -577,7 +578,6 @@ async function settlePromotionRewards(
 
   const master = await getActivityPromotion(run.ActivityPromotionId);
   if (!master) throw new Error('active promotion definition is missing');
-  const now = Date.now();
   const maxLevel = Number(master.PromotionLevel ?? 1);
   const beforeExp = promotionExp(state, run.ActivityPromotionId);
   const before = activityLevelInfo(Number(run.Level ?? 0), beforeExp, false);
@@ -598,9 +598,10 @@ async function settlePromotionRewards(
     }
     character.ActivityExp = Number(character.ActivityExp ?? 0) + characterExpGain;
     addPromotionFans(character, maxFanAmount, fanGain);
-    if (finish) {
+    // As in fan events, recovery starts at final claim, even if work ended earlier.
+    if (releasedAt !== undefined) {
       character.InActivity = false;
-      character.StaminaUpdatedTime = now;
+      character.StaminaUpdatedTime = releasedAt;
     }
     await updateCharacterActivityLevel(character);
     await putElements(playerId, 'Characters', [character], exec);
@@ -719,7 +720,7 @@ register(
     const player = await playerForAccount(accountOf(ctx), 'Activity:StartPromotion');
     return withPlayerTx(player.id, async (tx) => {
       const state = await loadState(player.id, tx);
-      if (state.Run) throw new Error('a promotion is already active');
+      if (state.Run) rejectRequest('a promotion is already active');
 
       const promotionId = String(req.ActivityPromotionId);
       const def = await getActivityPromotion(promotionId);
@@ -826,7 +827,7 @@ register(
       const run = requireRun(state);
       const now = Date.now();
       const characters = await advancePromotion(player.id, run, now, tx);
-      const settled = await settlePromotionRewards(player.id, run, state, characters, true, tx);
+      const settled = await settlePromotionRewards(player.id, run, state, characters, tx, now);
       await recordActivity(player.id, run.StartTime, Math.min(now, run.FinishTime), run.Characters.length, now, tx);
       state.Run = null;
       await saveState(player.id, state, tx);
@@ -862,7 +863,7 @@ register(
       const state = await loadState(player.id, tx);
       const run = requireRun(state);
       const characters = await advancePromotion(player.id, run, Date.now(), tx);
-      const settled = await settlePromotionRewards(player.id, run, state, characters, false, tx);
+      const settled = await settlePromotionRewards(player.id, run, state, characters, tx);
       await saveState(player.id, state, tx);
       return {
         __msg: 'Solis.Common.Proto.Api.ActivityReceivePromotionRewardResponse',

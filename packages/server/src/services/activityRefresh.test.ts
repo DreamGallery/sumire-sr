@@ -2,17 +2,20 @@ import '@sumire-sr/protocol/gen/registry.ts';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { eq } from 'drizzle-orm';
 import { decodeMessage, msgRegistry, Reader, type Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 import { db, client } from '../db/client.ts';
-import { accounts, players } from '../db/schema.ts';
-import { getArea, listSalaries } from '../master/index.ts';
+import { accounts, players, playerSalary } from '../db/schema.ts';
+import { getActivityPromotion, getArea, getSetting, listSalaries } from '../master/index.ts';
 import { deleteTestPlayers, isDatabaseUnreachable } from '../testing/deleteTestPlayers.ts';
+import { AppRpcError, ERROR_ACTION, ERROR_CODE } from './errors.ts';
 import { getCurrency } from './currency.ts';
 import { getHandler, type RpcContext } from './handlers.ts';
 import { getCorpusResponses, loadCorpus } from './replay/corpus.ts';
 import { getSingleton, listElements, putElements, putSingleton } from './playerState.ts';
 import { REFRESH_FIELD, reconcileRefreshLevel, refreshInfoForHome } from './activityCatalog.ts';
 import { ConditionEvaluator } from './conditions.ts';
+import { reconcileCharacterStamina } from './activityPromotion.ts';
 import { recoveredStamina, refreshBonusPermil } from './activityRefresh.ts';
 
 after(async () => { await client.end({ timeout: 5 }); });
@@ -54,6 +57,79 @@ test('a capped refresh advances once when the next destination opens', () => {
   refresh.Exp++;
   assert.equal(reconcileRefreshLevel(refresh), true);
   assert.deepEqual([refresh.Level, refresh.Exp, refresh.NextLevelRequiredExp], [3, 0, 0]);
+});
+
+test('promotion stamina starts recovering at final claim and salary stops at the work end', async t => {
+  if (!process.env.SUMIRE_DATA_DIR) return t.skip('requires seeded activity masters');
+  const promotion = 'act-pro-01';
+  let setting;
+  try {
+    setting = await getSetting();
+    if (!setting || !(await listSalaries()).length || !await getActivityPromotion(promotion)) {
+      return t.skip('requires seeded master tables');
+    }
+  } catch (err) {
+    if (isDatabaseUnreachable(err)) return t.skip('requires PostgreSQL');
+    throw err;
+  }
+  const step = Number(setting.SecondsPerActivityPromotionStep) * 1000;
+  const tick = Number(setting.CharacterSecondToRecover) * 1000;
+  assert.ok(step > 0 && tick > 0);
+  const accountId = 'test-promotion-' + randomUUID();
+  const id = 'test-promotion-player-' + randomUUID();
+  const call = async (method: string) => {
+    const name = 'Activity:' + method;
+    return await getHandler(name)({
+      name, request: {}, responseShape: 'Solis.Common.Proto.Api.Activity' + method + 'Response',
+      auth: { ok: true, claims: { sub: accountId } },
+    } as RpcContext) as Decoded;
+  };
+  let now = Date.UTC(2026, 5, 10);
+  t.mock.method(Date, 'now', () => now);
+  try {
+    await db.insert(accounts).values({ id: accountId, displayName: 'Promotion test' });
+    await db.insert(players).values({ id, accountId, name: 'Promotion test' });
+    await putSingleton(id, 'User', { Name: 'Promotion test' });
+    const lineup = ['a', 'b', 'c'].map(CharacterId => ({ CharacterId }));
+    let worked = 0;
+    for (const elapsed of [3 * step, 9 * step, 9 * step + 10 * tick]) {
+      const start = now;
+      await putElements(id, 'Characters', lineup.map(c => ({
+        ...c, ActivityLevel: 1, ActivityStamina: 7, InActivity: true, StaminaUpdatedTime: start,
+      })));
+      await putSingleton(id, 'ActivityPromotion', {
+        Run: {
+          ActivityPromotionId: promotion, Characters: lineup, StartTime: start, FinishTime: start + 9 * step,
+          CompletedStep: 0, StepConsumptionStamina: 2, StepRewardGold: 0, StepRewardManagerExp: 0,
+          StepRewardActivityExp: 0, StepRewardCharacterActivityExp: 0, StepRewardCardEnhanceItem: 0,
+          RewardGoldAmount: 0, RewardCardEnhanceItemAmount: 0, Rewards: [], CampaignEffects: [],
+        },
+      });
+      now = start + Math.min(elapsed, 9 * step);
+      const interim = await call('ReceivePromotionReward');
+      assert.ok(interim.CommonResponse.UpdatedData.Characters.every((c: Decoded) => c.InActivity));
+      now = start + elapsed;
+      const claim = await call('FinishPromotion');
+      const steps = Math.min(9, elapsed / step);
+      assert.equal(claim.TotalSteps, steps);
+      const remaining = 7 - 2 * (steps / 3);
+      assert.ok(claim.CommonResponse.UpdatedData.Characters.every((c: Decoded) =>
+        !c.InActivity && c.ActivityStamina === remaining && Number(c.StaminaUpdatedTime) === now));
+      await assert.rejects(call('FinishPromotion'), /no promotion is active/);
+      const stored = await listElements(id, 'Characters');
+      assert.equal(stored.length, 3);
+      for (const c of stored) {
+        assert.equal(await reconcileCharacterStamina(c, now + tick - 1), false);
+        assert.equal(await reconcileCharacterStamina(c, now + tick), true);
+        assert.equal(c.ActivityStamina, remaining + 1);
+      }
+      worked += steps * step * lineup.length;
+      const [salary] = await db.select().from(playerSalary).where(eq(playerSalary.playerId, id));
+      assert.equal(salary?.activityMillis, BigInt(worked));
+    }
+  } finally {
+    await deleteTestPlayers([id], [accountId]);
+  }
 });
 
 test('refresh charges once and releases the selected lineup only on completion', async t => {
@@ -103,7 +179,9 @@ test('refresh charges once and releases the selected lineup only on completion',
     assert.equal(Progress.FinishTime, ref.FinishTime);
     assert.equal(Progress.RecoveryAmount, ref.RecoveryAmount);
     assert.ok((await listElements(id, 'Characters')).every(c => c.InActivity));
-    await assert.rejects(call('FinishRefresh'), /not yet complete/);
+    await assert.rejects(call('FinishRefresh'), (error: unknown) =>
+      error instanceof AppRpcError && error.code === ERROR_CODE.CONDITION_INVALID &&
+      error.action === ERROR_ACTION.CONTINUE_DIALOG && /not yet complete/.test(error.message));
     // 319 natural ticks after the cafe ends, with a partial tick carried forward.
     const lastTick = Number(ref.FinishTime) + 319 * 30000;
     t.mock.method(Date, 'now', () => lastTick + 1000);

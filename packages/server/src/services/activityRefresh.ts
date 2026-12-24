@@ -1,3 +1,4 @@
+import { ERROR_CODE, rejectRequest } from './errors.ts';
 import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
 import { withPlayerTx, type Executor } from '../db/tx.ts';
 import { readStructuredRows } from '../db/masterTables.ts';
@@ -16,7 +17,7 @@ import { score64, scoreValue } from '../live/score64.ts';
 
 async function requireRefresh(playerId: string, rpc: string, tx: Executor): Promise<Decoded> {
   const run = await getSingleton(playerId, REFRESH_RUN, tx);
-  if (!run) throw new Error(`${rpc}: no active refresh`);
+  if (!run) rejectRequest(`${rpc}: no active refresh`);
   return run;
 }
 
@@ -53,11 +54,11 @@ register('Activity:StartRefresh', async ctx => {
   return withPlayerTx(player.id, async tx => {
     const now = Date.now();
     const info = await refreshInfoForHome(player.id, now, new ConditionEvaluator(player.id, now, tx), tx);
-    if (info.ActiveRefresh) throw new Error('Activity:StartRefresh: already active');
+    if (info.ActiveRefresh) rejectRequest('Activity:StartRefresh: already active');
     const refresh = info.Refreshes.find((r: Decoded) => r.Id === req.ActivityRefreshId);
     const level = refresh?.Levels.find((l: Decoded) => l.Level === req.ActivityRefreshLevel);
     if (!refresh?.IsUnlocked || !level?.IsUnlocked || level.Level > refresh.Level) {
-      throw new Error('Activity:StartRefresh: unavailable level');
+      rejectRequest('Activity:StartRefresh: unavailable level');
     }
     const cost = Number(level.RequiredGold);
     const end = now + refresh.RequiredMinutes * 60000;
@@ -74,6 +75,9 @@ register('Activity:StartRefresh', async ctx => {
     if (!Number.isSafeInteger(bonus) || bonus < 0) throw new Error('Activity:StartRefresh: invalid stamina bonus');
     const updated: Decoded = { Characters: characters };
     if (cost) {
+      if (await getCurrency(player.id, 'gold', tx) < cost) {
+        rejectRequest('Activity:StartRefresh: insufficient gold', ERROR_CODE.RESOURCE_NOT_ENOUGH);
+      }
       await spendCurrency(player.id, 'gold', cost, tx);
       updated.Points = [{ PointType: 1, Amount: await getCurrency(player.id, 'gold', tx) }];
     }
@@ -114,7 +118,7 @@ register('Activity:FinishRefresh', async ctx => {
   return withPlayerTx(player.id, async tx => {
     const run = await requireRefresh(player.id, ctx.name, tx);
     const now = Date.now();
-    if (now < run.FinishTime) throw new Error('Activity:FinishRefresh: not yet complete');
+    if (now < run.FinishTime) rejectRequest('Activity:FinishRefresh: not yet complete');
     const info = await getSingleton(player.id, REFRESH_FIELD, tx);
     const refresh = info?.Refreshes.find((r: Decoded) => r.Id === run.ActivityRefreshId);
     if (!info || !refresh) throw new Error('Activity:FinishRefresh: missing catalog entry');

@@ -228,7 +228,9 @@ export async function hasUnclearedExercise(conditions: ConditionEvaluator): Prom
 register('Exercise:Top', async ctx => {
   const player = await playerForAccount(accountOf(ctx), ctx.name);
   const catalog = await exerciseCatalog(new ConditionEvaluator(player.id, Date.now()));
-  if (catalog === null) throw new Error('Exercise:Top: area unavailable');
+  if (catalog === null) {
+    throw new AppRpcError(ERROR_CODE.CONDITION_INVALID, ERROR_ACTION.CONTINUE_DIALOG, 'Exercise:Top: area unavailable');
+  }
   if (!catalog) throw new NotImplementedError(ctx.name);
   const decks = await getSingleton(player.id, EXERCISE_DECKS);
   for (const info of catalog.exercises) {

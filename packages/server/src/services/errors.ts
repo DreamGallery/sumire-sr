@@ -155,6 +155,10 @@ export class AppRpcError extends RpcError {
   }
 }
 
+export function rejectRequest(message: string, code: number = ERROR_CODE.CONDITION_INVALID): never {
+  throw new AppRpcError(code, ERROR_ACTION.CONTINUE_DIALOG, message);
+}
+
 export function isAppRpcError(err: unknown): err is AppRpcError {
   return err instanceof AppRpcError;
 }
