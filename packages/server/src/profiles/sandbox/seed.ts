@@ -4,6 +4,7 @@ import { type Executor } from '../../db/tx.ts';
 import { getMaxCardLevel, listCardReleaseDates, master } from '../../master/index.ts';
 import { playerLoveProgress, players } from '../../db/schema.ts';
 import { getCurrency, grantCurrency, type Currency } from '../../services/currency.ts';
+import { dailyTicketExpiry, isDailyTicket } from '../../services/dailyTickets.ts';
 import { newUserCard } from '../../services/inventory.ts';
 import {
   collectionElementMsg,
@@ -1132,16 +1133,25 @@ async function seedAccountProgress(
   // The Photo Album (Shelf) develop film is an event-only item type (12001),
   // so stock the one film the reopened event asks for.
   itemIds.add(SANDBOX_SHELF_PHOTO_CREATING_ITEM_ID);
-  const existingItems = new Map(
-    (await listElements(playerId, 'Items', exec)).map((i) => [
-      String(i.ItemId ?? ''),
-      Number(i.Amount ?? 0),
-    ]),
-  );
+  const existingItems = new Map<string, number>();
+  const today = new Map<string, number>();
+  const expiry = dailyTicketExpiry(now);
+  for (const item of await listElements(playerId, 'Items', exec, now)) {
+    const id = String(item.ItemId ?? '');
+    const amount = Number(item.Amount ?? 0);
+    existingItems.set(id, (existingItems.get(id) ?? 0) + amount);
+    if (item.ExpiredTime === expiry) today.set(id, amount);
+  }
   const itemMsg = collectionElementMsg('Items') ?? USER_ITEM_MSG;
-  const itemWrites = [...itemIds]
-    .filter((id) => (existingItems.get(id) ?? 0) < SANDBOX_CURRENCY)
-    .map((ItemId) => ({ __msg: itemMsg, ItemId, Amount: SANDBOX_CURRENCY }) as Decoded);
+  const itemWrites: Decoded[] = [];
+  for (const ItemId of itemIds) {
+    const missing = SANDBOX_CURRENCY - (existingItems.get(ItemId) ?? 0);
+    if (missing <= 0) continue;
+    // Only the top-up belongs to today's batch. Preserve earlier expiry dates.
+    itemWrites.push(isDailyTicket(ItemId)
+      ? { __msg: itemMsg, ItemId, Amount: (today.get(ItemId) ?? 0) + missing, ExpiredTime: expiry }
+      : { __msg: itemMsg, ItemId, Amount: SANDBOX_CURRENCY });
+  }
   if (itemWrites.length) await putElements(playerId, 'Items', itemWrites, exec);
 
   // Messages and the telephone calls embedded in their detail graphs.

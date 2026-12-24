@@ -355,9 +355,25 @@ for (const area of dailyAreas) {
   const changes = cleared.CommonResponse.UpdatedData;
   const updated = changes.Areas.find((row: any) => row.AreaId === area.AreaId);
   check('Daily rollover returns the final count for ' + area.AreaId, cleared.Result.Cleared && updated.DailyClearCount === 1);
-  if (!master?.DailySpecialTicketItemId) continue;
-  const special = master.DailySpecialTicketItemId;
+  if (!master) continue;
   await putElements(SERVER_USER_ID, 'Areas', [{ ...updated, DailyClearCount: master.DailyLimitCount }]);
+  if (!master.DailySpecialTicketItemId) {
+    const [pass] = await listItemsByType(Number(master.DailyTicketItemType));
+    const old = (await listElements(SERVER_USER_ID, 'Items')).filter(item => item.ItemId === pass.Id);
+    await removeElements(SERVER_USER_ID, 'Items', old);
+    const later = await grantItem(SERVER_USER_ID, pass.Id, 3);
+    const earlier = await grantItem(SERVER_USER_ID, pass.Id, 1, db, yesterday);
+    const paid = await questRpc('Start', {
+      QuestId: live.QuestId, DeckNumber: liveDeckNumber, PlayCount: 3, UseDailyTicket: true,
+    });
+    const changes = paid.CommonResponse.UpdatedData.Items.filter((item: any) => item.ItemId === pass.Id);
+    check('Daily clear spends the earlier batch first for ' + area.AreaId, paid.Result.Cleared &&
+      changes.length === 2 && changes[0].ExpiredTime === earlier?.ExpiredTime && !changes[0].Amount &&
+      changes[1].ExpiredTime === later?.ExpiredTime && changes[1].Amount === 1 &&
+      await getItemAmount(SERVER_USER_ID, pass.Id) === 1);
+    continue;
+  }
+  const special = master.DailySpecialTicketItemId;
   await grantItem(SERVER_USER_ID, special, 1);
   const before = await getItemAmount(SERVER_USER_ID, special);
   const paid = await questRpc('Start', { QuestId: live.QuestId, DeckNumber: liveDeckNumber, PlayCount: 1, UseDailyTicket: true });

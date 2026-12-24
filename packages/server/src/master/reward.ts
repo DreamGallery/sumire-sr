@@ -3,7 +3,7 @@ import { db } from '../db/client.ts';
 import { type Executor } from '../db/tx.ts';
 import { score64, scoreValue } from '../live/score64.ts';
 import { getReward, getPhotoAllInOne, getManagerLevel, getMaxManagerLevel } from '../master/index.ts';
-import { getCard, getItemAmount, grantCard, grantItem } from '../services/inventory.ts';
+import { getCard, grantCard, grantItem } from '../services/inventory.ts';
 import { applyCardBloomPt, RESOURCE_BLOOM_PT, RESOURCE_RARITY_EXP } from '../services/cardBloom.ts';
 import { getCurrency, grantCurrency, type Currency } from '../services/currency.ts';
 import { getSingleton, listElements, putElements, putSingleton } from '../services/playerState.ts';
@@ -32,7 +32,6 @@ import { unlockManagerLevelPhotoAbilities } from '../services/photoGen.ts';
 const RES_TYPE_MSG = 'Solis.Common.Proto.ResourceType';
 const UPDATED_MSG = 'Solis.Common.Proto.Api.UpdatedData';
 const REWARD_RESULT_MSG = 'Solis.Common.Proto.Transaction.RewardResult';
-const USER_ITEM_MSG = 'Solis.Common.Proto.Transaction.UserItem';
 const USER_POINT_MSG = 'Solis.Common.Proto.Transaction.UserPoint';
 const USER_BALANCE_MSG = 'Solis.Common.Proto.Transaction.UserBalance';
 const USER_PHOTO_MSG = 'Solis.Common.Proto.Transaction.UserPhoto';
@@ -252,6 +251,7 @@ export async function applyGrants(
   grants: Grant[],
   exec: Executor = db,
 ): Promise<ApplyResult> {
+  const now = Date.now();
   const items: Decoded[] = [];
   const points: Decoded[] = [];
   const results: Decoded[] = [];
@@ -290,11 +290,13 @@ export async function applyGrants(
     }
     switch (g.resourceType) {
       case 1: {
-        const b = await getItemAmount(playerId, g.resourceId, exec);
-        await grantItem(playerId, g.resourceId, g.amount, exec);
-        const after = b + g.amount;
-        items.push({ __msg: USER_ITEM_MSG, ItemId: g.resourceId, Amount: after } as Decoded);
-        results.push(result(g, b, after));
+        const item = await grantItem(playerId, g.resourceId, g.amount, exec, now);
+        if (!item) break;
+        items.push(item);
+        const before = item.Amount - g.amount;
+        const reward = result(g, before, item.Amount);
+        if (item.ExpiredTime && !before) reward.IsNew = true;
+        results.push(reward);
         break;
       }
       case 8: {

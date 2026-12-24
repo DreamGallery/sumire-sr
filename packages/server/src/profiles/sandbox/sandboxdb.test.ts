@@ -921,7 +921,21 @@ await putElements(
   ],
   db,
 );
+const dailyPass = itemRows.find(item => item.ItemId === 'item-daily_quest_ticket_01');
+check('sandbox daily passes have an expiry', dailyPass?.ExpiredTime > Date.now());
+if (dailyPass?.ExpiredTime) {
+  await putElements(playerId, 'Items', [
+    { ...dailyPass, Amount: SANDBOX_CURRENCY - 5 },
+    { ...dailyPass, ExpiredTime: dailyPass.ExpiredTime - 86_400_000, Amount: 2 },
+  ]);
+}
 const cleanedReseed = await seedSandboxAccount(db, playerId);
+if (dailyPass?.ExpiredTime) {
+  const tickets = (await listElements(playerId, 'Items')).filter(row => row.ItemId === dailyPass.ItemId);
+  check('sandbox tops up only the missing daily passes without extending the older batch',
+    tickets.length === 2 && tickets.some(row => row.ExpiredTime === dailyPass.ExpiredTime - 86_400_000 && row.Amount === 2) &&
+    tickets.reduce((sum, row) => sum + Number(row.Amount), 0) === SANDBOX_CURRENCY);
+}
 const accessoriesAfterCleanup = await listElements(playerId, 'Accessories', db);
 check(
   're-seed removes an accessory already in the inventory',

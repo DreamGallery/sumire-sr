@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
+import { availableItems, isDailyTicket, itemKey, orderedItems } from './dailyTickets.ts';
 import { rankingProjection } from './rankingProjection.ts';
 import { db } from '../db/client.ts';
 import { type Executor } from '../db/tx.ts';
@@ -210,6 +211,7 @@ export function fieldSpecs(): FieldSpec[] {
 
 function keyOf(spec: FieldSpec, el: Decoded): string | null {
   if (spec.keyFields.length === 0) return null;
+  if (spec.field === 'Items') return itemKey(el) || null;
   const parts = spec.keyFields.map((k) => {
     const v = el[k];
     return v === undefined || v === null ? '' : typeof v === 'bigint' ? v.toString() : String(v);
@@ -291,6 +293,7 @@ export async function loadOrSeed(
     seeded++;
   }
 
+  if (collections.Items) collections.Items = orderedItems(collections.Items, Date.now());
   return { collections, singletons, seeded, served };
 }
 
@@ -325,6 +328,15 @@ async function insertRows(rows: (typeof playerEntities.$inferInsert)[], exec: Ex
   }
 }
 
+// Older imported rows may contain an expiry in their protobuf but only an
+// item ID in entity_key. Match the original batch before updating or deleting.
+function storedKey(spec: FieldSpec, row: Row): string {
+  if (spec.field === 'Items' && isDailyTicket(row.entityKey)) {
+    return itemKey(decodeElement(spec.shape, row.blob));
+  }
+  return row.entityKey;
+}
+
 /** Replace or append elements of a collection, matching on the identity key. */
 async function upsertElements(
   playerId: string,
@@ -344,12 +356,14 @@ async function upsertElements(
   const byKey = new Map<string, Row>();
   let maxOrdinal = -1;
   for (const r of existing) {
-    if (r.entityKey) byKey.set(r.entityKey, r);
+    if (r.entityKey) byKey.set(storedKey(spec, r), r);
     if (r.ordinal > maxOrdinal) maxOrdinal = r.ordinal;
   }
 
   const inserts: (typeof playerEntities.$inferInsert)[] = [];
-  for (const el of elements) {
+  // Item deltas are absolute. A repeated batch in the same response wins last.
+  const writes = spec.field === 'Items' ? new Map(elements.map(el => [itemKey(el), el])).values() : elements;
+  for (const el of writes) {
     const key = keyOf(spec, el);
     const blob = encodeElement(spec.shape, el);
     const ranking = rankingProjection(spec.field, el);
@@ -402,6 +416,15 @@ async function deleteElements(
 ): Promise<void> {
   const keys = elements.map((el) => keyOf(spec, el)).filter((k): k is string => k !== null);
   if (!keys.length) return;
+  if (spec.field === 'Items' && elements.some(el => isDailyTicket(el.ItemId))) {
+    const candidates = await exec.select().from(playerEntities).where(and(
+      eq(playerEntities.playerId, playerId), eq(playerEntities.kind, spec.field),
+      inArray(playerEntities.entityKey, [...keys, ...elements.map(el => String(el.ItemId))]),
+    ));
+    const ids = candidates.filter(row => keys.includes(storedKey(spec, row))).map(row => row.id);
+    if (ids.length) await exec.delete(playerEntities).where(inArray(playerEntities.id, ids));
+    return;
+  }
   await exec
     .delete(playerEntities)
     .where(
@@ -622,6 +645,7 @@ export async function listElements(
   playerId: string,
   field: string,
   exec: Executor = db,
+  now = Date.now(),
 ): Promise<Decoded[]> {
   const spec = specFor(field);
   if (!spec) return [];
@@ -630,7 +654,8 @@ export async function listElements(
     .from(playerEntities)
     .where(and(eq(playerEntities.playerId, playerId), eq(playerEntities.kind, field)))
     .orderBy(asc(playerEntities.ordinal));
-  return rows.map((r) => decodeElement(spec.shape, r.blob));
+  const elements = rows.map((r) => decodeElement(spec.shape, r.blob));
+  return field === 'Items' ? availableItems(elements, now) : elements;
 }
 
 /** Merge elements into a collection by identity key (upsert). */

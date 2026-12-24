@@ -164,7 +164,8 @@ register('Exercise:Start', async ctx => {
       await unlockLiveMusic(player.id, quest.MusicId, updated, tx);
     }
     await putElements(player.id, 'Quests', updated.Quests, tx);
-    // Prerequisites depend on the lesson quest itself, not main-area progress.
+    // The first attempt initializes an ID-only area even on failure.
+    // Only the lesson quest's clear time unlocks the next lesson.
     if (!(await listElements(player.id, 'Areas', tx)).some(a => a.AreaId === quest.AreaId)) {
       updated.Areas = [{ AreaId: quest.AreaId }];
       await putElements(player.id, 'Areas', updated.Areas, tx);

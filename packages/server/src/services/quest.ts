@@ -1,3 +1,4 @@
+import { ERROR_CODE, rejectRequest } from './errors.ts';
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { register } from './handlers.ts';
@@ -35,6 +36,7 @@ import { contestPlacements, contestRanking, contestReplay, saveContestBest } fro
 import { refreshSnapshot } from './salary.ts';
 import { opponentInfoForRoster } from './opponent.ts';
 import { advanceUserMissions, MissionType, reachUserMissions } from './missionProgress.ts';
+import { itemKey } from './dailyTickets.ts';
 import { getItemAmount, spendItem } from './inventory.ts';
 import {
   grantLiveMastery,
@@ -95,7 +97,6 @@ const QUEST_TOP_PVP_INFO_MSG = 'Solis.Common.Proto.Api.QuestTopPvpInfo';
 const QUEST_TOWER_AREA_INFO_MSG = 'Solis.Common.Proto.Api.QuestTowerAreaInfo';
 const QUEST_AREA_MSG = 'Solis.Common.Proto.Transaction.UserArea';
 const USER_QUEST_MSG = 'Solis.Common.Proto.Transaction.UserQuest';
-const USER_ITEM_MSG = 'Solis.Common.Proto.Transaction.UserItem';
 const USER_CARD_MSG = 'Solis.Common.Proto.Transaction.UserCard';
 const USER_CHARACTER_MSG = 'Solis.Common.Proto.Transaction.UserCharacter';
 
@@ -424,27 +425,27 @@ async function questStartCost(
   switch (n(area.Type)) {
     case AREA_DAILY:
       if (count > Math.max(1, n(setting?.QuestDailyTicketLimitUseCount))) {
-        throw new Error('daily playCount exceeds the master limit');
+        rejectRequest('daily playCount exceeds the master limit', ERROR_CODE.INVALID_ARGUMENT);
       }
       // The wire decoder represents a protobuf bool as 0/1.
       if (!req.UseDailyTicket) {
         if (count > Math.max(0, dailyAllowance(area) - n(areaState.DailyClearCount))) {
-          throw new Error('insufficient FREE daily plays; select owned passes');
+          rejectRequest('insufficient FREE daily plays; select owned passes');
         }
         return { itemId: '', amount: 0 };
       }
       if (n(areaState.DailyClearCount) < dailyAllowance(area)) {
-        throw new Error('use remaining FREE daily plays before selecting owned passes');
+        rejectRequest('use remaining FREE daily plays before selecting owned passes');
       }
       itemId = s(area.DailySpecialTicketItemId);
       break;
     case AREA_CONTEST:
       if (count > Math.max(1, n(setting?.QuestContestTicketLimitUseCount))) {
-        throw new Error('contest playCount exceeds the master limit');
+        rejectRequest('contest playCount exceeds the master limit', ERROR_CODE.INVALID_ARGUMENT);
       }
       break;
     default:
-      if (count !== 1) throw new Error('this live permits exactly one play');
+      if (count !== 1) rejectRequest('this live permits exactly one play', ERROR_CODE.INVALID_ARGUMENT);
       return { itemId: '', amount: 0 };
   }
   if (n(quest.TicketAmount) <= 0) throw new Error('paid live has an invalid master ticket cost');
@@ -455,9 +456,7 @@ async function questStartCost(
     itemId = String(masters[0].Id);
   }
   const amount = n(quest.TicketAmount) * count;
-  // sumire-sr items carry no expiry, so the whole owned amount is usable.
-  void now;
-  if ((await getItemAmount(playerId, itemId, exec)) < amount) throw new Error('insufficient unexpired live passes');
+  if ((await getItemAmount(playerId, itemId, exec, now)) < amount) rejectRequest('insufficient unexpired live passes', ERROR_CODE.RESOURCE_NOT_ENOUGH);
   return { itemId, amount };
 }
 
@@ -781,9 +780,9 @@ async function questPlayable(
   const questInfo = areaInfo ? (toArray(areaInfo.Quests).find((q) => s(q.QuestId) === questId) ?? null) : null;
   if (!areaInfo || !questInfo) throw new Error(`quest not found: ${questId}`);
   if (!areaInfo.Unlocked) {
-    throw new Error('quest area is locked');
+    rejectRequest('quest area is locked');
   }
-  if (questInfo.IsPlayable !== true) throw new Error('quest is not playable');
+  if (questInfo.IsPlayable !== true) rejectRequest('quest is not playable');
 }
 
 function findAreaInfo(catalog: Catalog, questId: string): Decoded | null {
@@ -840,22 +839,21 @@ register(
       const deckNumber = n(req.DeckNumber);
       const playCount = n(req.PlayCount);
       if (questId === '' || deckNumber <= 0 || playCount <= 0) {
-        throw new Error('Quest:Start: questId, deckNumber and a positive playCount are required');
+        rejectRequest('Quest:Start: questId, deckNumber and a positive playCount are required', ERROR_CODE.INVALID_ARGUMENT);
       }
       if (idArray(req.UserBuddyDeckPositions).length > 0) {
-        throw new Error('Quest:Start: friend rental is unavailable in this private server');
+        rejectRequest('Quest:Start: friend rental is unavailable in this private server', ERROR_CODE.INVALID_ARGUMENT);
       }
       const seed = randomBytes(8).readBigUInt64BE();
-      const now = Date.now();
-
       const payload = await withPlayerTx(playerId, async (tx) => {
+        const now = Date.now();
         const updated = emptyUpdated();
         const quest = (await getQuest(questId)) as unknown as Decoded | null;
         if (!quest) throw new Error(`quest not found: ${questId}`);
         const area = (await getArea(s(quest.AreaId))) as unknown as Decoded | null;
         if (!area) throw new Error(`quest area not found: ${questId}`);
         const areaType = n(area.Type);
-        if (!isSupportedArea(area)) throw new Error('quest mode is unavailable');
+        if (!isSupportedArea(area)) rejectRequest('quest mode is unavailable');
         await questPlayable(playerId, questId, now, updated, tx);
         const setting = await loadSetting(tx);
 
@@ -904,12 +902,8 @@ register(
             goldBonus += n(bonuses?.get(PHOTO_ABILITY_GOLD));
           }
           if (pass.amount > 0) {
-            await spendItem(playerId, pass.itemId, pass.amount, tx);
-            pushUpdated(updated, 'Items', {
-              __msg: USER_ITEM_MSG,
-              ItemId: pass.itemId,
-              Amount: await getItemAmount(playerId, pass.itemId, tx),
-            } as Decoded);
+            const spent = await spendItem(playerId, pass.itemId, pass.amount, tx, now);
+            for (const item of spent) pushUpdated(updated, 'Items', item);
           }
           const rng = new Rand(new PCG(seed ^ 0x7175657374727764n, seed));
           reward.ClearRewards = await grantQuestReward(playerId, s(quest.ClearRewardId), playCount, goldBonus, rng, updated, tx);
@@ -1037,13 +1031,12 @@ export function compactUpdated(updated: Decoded): Decoded {
         Characters: ['CharacterId'],
         Missions: ['MissionId'],
         Musics: ['MusicId'],
-        Items: ['ItemId'],
         Points: ['PointType'],
         CharacterMusics: ['CharacterId', 'MusicId'],
       };
       for (const row of value as Decoded[]) {
         const keys = identity[key];
-        const dedupeKey = keys ? keys.map((field) => s(row[field])).join(':') : '';
+        const dedupeKey = key === 'Items' ? itemKey(row) : keys ? keys.map((field) => s(row[field])).join(':') : '';
         // Reconciliation can emit a reset before settlement emits the final balance.
         const index = positions.get(dedupeKey) ?? rows.length;
         if (dedupeKey) positions.set(dedupeKey, index);
@@ -1121,7 +1114,7 @@ async function contestResponse(ctx: RpcContext, read: (playerId: string, questId
     const questId = s(ctx.request?.QuestId);
     const quest = questId ? await getQuest(questId) : null;
     const area = quest?.AreaId ? await getArea(quest.AreaId) : null;
-    if (area?.Type !== AREA_CONTEST) throw new Error(`${ctx.name}: a contest QuestId is required`);
+    if (area?.Type !== AREA_CONTEST) rejectRequest(`${ctx.name}: a contest QuestId is required`, ERROR_CODE.INVALID_ARGUMENT);
     return db.transaction(async tx => ({
       ...await read(playerId, questId, tx),
       __msg: ctx.responseShape,
@@ -1141,7 +1134,7 @@ register(
   (ctx) => withQuestPlayer(ctx, 'Quest:ListTowerRanking', async (playerId) => {
     const area = await getArea(s(ctx.request?.AreaId));
     if (!area || (area.Type !== AREA_TOWER && area.Type !== AREA_SUB_TOWER)) {
-      throw new Error('Quest:ListTowerRanking: a tower AreaId is required');
+      rejectRequest('Quest:ListTowerRanking: a tower AreaId is required', ERROR_CODE.INVALID_ARGUMENT);
     }
     return {
       __msg: 'Solis.Common.Proto.Api.QuestListTowerRankingResponse',
@@ -1275,10 +1268,10 @@ register(
       if (!(await getQuest(questId))) throw new Error(`quest not found: ${questId}`);
       const requestedUser = s(req.UserId);
       if (requestedUser !== '' && requestedUser !== (await publicUserId(playerId))) {
-        throw new Error('latest clear live result belongs to another user');
+        rejectRequest('latest clear live result belongs to another user');
       }
       const latest = await loadLatestClear(playerId, questId, db);
-      if (!latest) throw new Error('latest clear live result not found');
+      if (!latest) rejectRequest('latest clear live result not found');
       return {
         __msg: QUEST_GET_LATEST_CLEAR_LIVE_RESULT_RESPONSE_MSG,
         Result: latest.Result,

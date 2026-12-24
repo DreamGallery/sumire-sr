@@ -6,6 +6,7 @@ import {
   putElements,
   removeElements,
 } from './playerState.ts';
+import { dailyTicketExpiry, isDailyTicket } from './dailyTickets.ts';
 import { evolveOnDuplicate } from './cardEvolution.ts';
 import { unlockCardStories } from './cardStories.ts';
 import { applyCardRelease, cardReleaseForCard } from './cardRelease.ts';
@@ -17,7 +18,7 @@ import type { Decoded } from '@sumire-sr/protocol/runtime/proto.ts';
  * Item / card inventory helpers over the generic `player_entities` store.
  *
  * `Items` elements are `Solis.Common.Proto.Transaction.UserItem` blobs keyed by
- * `ItemId` with an absolute `Amount`; `Cards` elements are `UserCard` blobs keyed
+ * `ItemId` (and `ExpiredTime` for daily passes). `Cards` are `UserCard` blobs keyed
  * by `CardId`. All helpers default to the shared DB handle and accept a
  * transaction `Executor` so they compose inside `withPlayerTx`.
  */
@@ -38,44 +39,67 @@ function accessoryMsg(): string {
   return collectionElementMsg(ACCESSORIES) ?? 'Solis.Common.Proto.Transaction.UserAccessory';
 }
 
+async function itemBatches(playerId: string, itemId: string, exec: Executor, now: number) {
+  const items = await listElements(playerId, ITEMS, exec, now);
+  const matches = items.filter(item => item.ItemId === itemId);
+  return isDailyTicket(itemId) ? matches : matches.slice(0, 1);
+}
+
 export async function getItemAmount(
   playerId: string,
   itemId: string,
   exec: Executor = db,
+  now = Date.now(),
 ): Promise<number> {
-  const items = await listElements(playerId, ITEMS, exec);
-  const found = items.find((i) => i.ItemId != null && String(i.ItemId) === itemId);
-  return found ? Number(found.Amount ?? 0) : 0;
+  const batches = await itemBatches(playerId, itemId, exec, now);
+  return batches.reduce((total, item) => total + Number(item.Amount ?? 0), 0);
 }
 
+/** Return the changed batch, which is also the absolute UpdatedData row. */
 export async function grantItem(
   playerId: string,
   itemId: string,
   amount: number,
   exec: Executor = db,
-): Promise<void> {
+  now = Date.now(),
+): Promise<Decoded | undefined> {
   if (amount <= 0) return;
-  const current = await getItemAmount(playerId, itemId, exec);
-  await putElements(playerId, ITEMS, [{ __msg: itemMsg(), ItemId: itemId, Amount: current + amount } as Decoded], exec);
+  const batches = await itemBatches(playerId, itemId, exec, now);
+  const expiry = isDailyTicket(itemId) ? dailyTicketExpiry(now) : 0;
+  const existing = expiry ? batches.find(item => item.ExpiredTime === expiry) : batches[0];
+  const item = {
+    __msg: itemMsg(), ItemId: itemId, Amount: Number(existing?.Amount ?? 0) + amount,
+    ...(expiry ? { ExpiredTime: expiry } : {}),
+  };
+  await putElements(playerId, ITEMS, [item], exec);
+  return item;
 }
 
+/** Spend the earliest expiry first, then permanent stock. Check the full cost
+ * before writing, and report zero for batches that were consumed in full. */
 export async function spendItem(
   playerId: string,
   itemId: string,
   amount: number,
   exec: Executor = db,
-): Promise<void> {
-  if (amount <= 0) return;
-  const current = await getItemAmount(playerId, itemId, exec);
-  if (current < amount) {
-    throw new Error(`insufficient item ${itemId}: have ${current}, need ${amount}`);
+  now = Date.now(),
+): Promise<Decoded[]> {
+  if (amount <= 0) return [];
+  const batches = await itemBatches(playerId, itemId, exec, now);
+  batches.sort((a, b) => (a.ExpiredTime || Infinity) - (b.ExpiredTime || Infinity));
+  const changed: Decoded[] = [];
+  let remaining = amount;
+  for (const item of batches) {
+    const used = Math.min(remaining, Number(item.Amount ?? 0));
+    if (!used) continue;
+    changed.push({ ...item, Amount: Number(item.Amount) - used });
+    remaining -= used;
+    if (!remaining) break;
   }
-  const next = current - amount;
-  if (next === 0) {
-    await removeElements(playerId, ITEMS, [{ __msg: itemMsg(), ItemId: itemId } as Decoded], exec);
-  } else {
-    await putElements(playerId, ITEMS, [{ __msg: itemMsg(), ItemId: itemId, Amount: next } as Decoded], exec);
-  }
+  if (remaining) throw new Error(`insufficient item ${itemId}: have ${amount - remaining}, need ${amount}`);
+  await removeElements(playerId, ITEMS, changed.filter(item => !item.Amount), exec);
+  await putElements(playerId, ITEMS, changed.filter(item => item.Amount), exec);
+  return changed;
 }
 
 export async function getCard(
