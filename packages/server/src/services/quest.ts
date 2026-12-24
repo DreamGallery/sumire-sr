@@ -830,9 +830,17 @@ async function saveLatestClear(
   await putSingleton(playerId, latestClearField(questId), response, exec);
 }
 
-register(
-  'Quest:Start',
-  async (ctx) => {
+async function playQuest(
+  playerId: string, req: Decoded, quest: Decoded, areaType: number, seed: bigint, tx: Executor,
+): Promise<{ input: Input; result: LiveResult<LiveInteger> }> {
+  const formation = await loadLiveFormation(playerId, n(req.DeckNumber), tx);
+  const input = await prepareLiveInput(playerId, req, quest as Parameters<typeof prepareLiveInput>[2], seed, formation, tx);
+  const result = await simulateChallenge(input, formation, { playerId, tx, stage: ['Quest:Start', areaType, quest.Id] });
+  return { input, result };
+}
+
+export function questStartHandler(play = playQuest) {
+  return async (ctx: RpcContext) => {
     const req = (ctx.request ?? {}) as Decoded;
     return withQuestPlayer(ctx, 'Quest:Start', async (playerId) => {
       const questId = s(req.QuestId);
@@ -874,9 +882,7 @@ register(
         if (!clearedToday(old.LastClearedTime, now)) old.DailyClearCount = 0;
         const pass = await questStartCost(playerId, req, quest, area, areaState, setting, now, tx);
 
-        const formation = await loadLiveFormation(playerId, deckNumber, tx);
-        const input = await prepareLiveInput(playerId, req, quest as Parameters<typeof prepareLiveInput>[2], seed, formation, tx);
-        const result = await simulateChallenge(input, formation, { playerId, tx, stage: ['Quest:Start', areaType, questId] });
+        const { input, result } = await play(playerId, req, quest, areaType, seed, tx);
         const playerResult = result.UserInfos?.[0]?.UserResult;
         if (!playerResult) throw new Error('live produced no player result');
         const score = scoreValue(playerResult.Score);
@@ -1013,9 +1019,10 @@ register(
       ctx.fastifyReq.log.info({ playerId, questId, deckNumber, playCount }, 'quest start (server-authoritative)');
       return payload;
     });
-  },
-  { ownsState: true },
-);
+  };
+}
+
+register('Quest:Start', questStartHandler(), { ownsState: true });
 
 export function compactUpdated(updated: Decoded): Decoded {
   const result = { __msg: UPDATED_DATA_MSG } as Decoded;
